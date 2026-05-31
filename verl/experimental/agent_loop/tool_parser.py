@@ -20,6 +20,7 @@ from typing import Any, Optional
 import regex
 from pydantic import BaseModel
 
+from verl.experimental.agent_loop.reasoning_parser import ReasoningParser
 from verl.tools.schemas import OpenAIFunctionToolSchema
 from verl.utils.ray_utils import get_event_loop
 from verl.utils.rollout_trace import rollout_trace_op
@@ -46,6 +47,16 @@ class ToolParser(ABC):
 
     def __init__(self, tokenizer) -> None:
         self.tokenizer = tokenizer
+        # Set by the agent loop for <think>-format parsers; None disables stripping.
+        self.reasoning_parser: Optional[ReasoningParser] = None
+
+    async def _strip_reasoning(self, text: str) -> str:
+        """Strip the reasoning block; no-op when no parser is set. Runs in the
+        executor to avoid blocking the event loop on long traces."""
+        if self.reasoning_parser is None:
+            return text
+        loop = get_event_loop()
+        return await loop.run_in_executor(None, self.reasoning_parser.extract_content, text)
 
     @property
     def stop_token_ids(self) -> list[int]:
@@ -106,6 +117,7 @@ class HermesToolParser(ToolParser):
     ) -> tuple[str, list[FunctionCall]]:
         loop = get_event_loop()
         text = await loop.run_in_executor(None, self.tokenizer.decode, responses_ids)
+        text = await self._strip_reasoning(text)
         if self.tool_call_start_token not in text or self.tool_call_end_token not in text:
             return text, []
 
@@ -330,6 +342,7 @@ class Qwen3XMLToolParser(ToolParser):
     ) -> tuple[str, list[FunctionCall]]:
         loop = get_event_loop()
         text = await loop.run_in_executor(None, self.tokenizer.decode, responses_ids)
+        text = await self._strip_reasoning(text)
         if self.tool_call_start_token not in text:
             return text, []
 
