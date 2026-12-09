@@ -1,4 +1,4 @@
-# RFC（讨论稿 v0.1）：Precomputed Delta-Based Teacher Hot-Switching for MOPD
+# RFC（讨论稿 v0.2）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
 **状态：** Design proposal / 尚未实施与性能验证
 **目标仓库：** verl-project/verl
@@ -14,7 +14,13 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
 
 **本 RFC 的关注点是降低 teacher 切换搬运的字节数，而不是再做一种 teacher offload 或 scheduler。**
 
-MiniMax Forge V2.0 的 Delta-Based Expert Hot-Switching 提供了直接参考：同源领域专家的差异提前编码并压缩，切换时从分布式内存通过 RDMA 拉取 delta，在 accelerator 恢复目标模型。其报告中压缩后大小为完整 checkpoint 的 1%–10%，但这是 Forge 的实测结果，不能直接假设适用于 VERL 或任意 teacher checkpoint。
+### Related Work
+
+- **Hugging Face TRL — dynamic RL delta sync.** [技术博客](https://huggingface.co/blog/delta-weight-sync)（2026-05-27）及 [TRL #5417](https://github.com/huggingface/trl/pull/5417)：在 optimizer step 前后比较 BF16 权重，将变化位置及最新值编码成 sparse safetensors，通过 HF Storage Bucket 发布给 vLLM；原始实现接收侧保留 CPU snapshot，重建完整 tensor 后加载。后续 [#5937](https://github.com/huggingface/trl/pull/5937) 尝试从 AdamW optimizer state 反推前一 step 权重并采用 vLLM 原生 sparse transfer，以减少 snapshot，但有限精度下不保证严格无损，并依赖单 optimizer step / sync 与周期性 full anchor。两个 PR 均已关闭、未合并（截至 2026-12-09），因此引用为公开实验与设计探索，不视为 TRL 已发布能力。
+- **VERL — sharded dynamic delta sync.** 已于 2026-07-16 合并的 [#6974](https://github.com/verl-project/verl/pull/6974) 实现 `delta_sharded`：每个 trainer rank 维护本地 shard snapshot，按实际 BF16 bits 做 diff，将变化的 (index, value) 转换到 HF 坐标，稀疏 gather 到 rank 0，再通过 NCCL 发送给 SGLang。随后支持 vLLM 等路径。此方案证明动态 RL 中 snapshot/diff 与 sparse refit 可在 VERL 中解耦，但仍面向不断变化的 trainer→rollout 权重版本。
+- **MiniMax Forge V2.0 — MOPD expert hot-switching.** [Checkpoint Service and MOPD Expert Hot-Switching](https://www.minimax.io/blog/forge-v2) 是本 RFC 的直接参考。其同源专家之间的权重差异提前编码压缩并存入分布式内存，切换时 RDMA 拉取 delta，在 accelerator 恢复权重。报告称 40+ 领域专家使用该设计，压缩后 delta 约为完整 checkpoint 的 1%–10%，3T 模型切换低于 10s。具体 codec、anchor/teacher-pair 存储策略未在报告披露，这些数字也不直接适用于 VERL 或任意 teacher checkpoint。
+
+**本 RFC 的新增点：** 将前两项工作的动态权重传输思想用于固定 teacher 集合，同时借鉴 Forge 静态预计算的优势；设计一个可寻址、跨 replica 复用、存储随 teacher 数量线性增长的 delta 数据面。无需实时计算训练权重差，也不要求每个 teacher 独占推理实例。
 
 ## 2. Key insight
 
@@ -28,14 +34,22 @@ MiniMax Forge V2.0 的 Delta-Based Expert Hot-Switching 提供了直接参考：
 | Optimizer | 可能要 snapshot / dirty tracking | 无需改 optimizer 或 trainer |
 | Reuse | 每个 delta 通常只消费于某一版本切换 | 重复 A→B→A，可重复使用同一 patch |
 
-已加载 teacher A，目标是切换到 B。若已知 A 与 B 的实际 serving 权重：
+设有 K 个同源、兼容的 teacher（T₁…Tₖ），以共同 base checkpoint 或固定 reference teacher R 为 anchor。每个 teacher 只计算一份相对 anchor 的可逆 delta，不为每种有向切换单独存储。
 
 ```text
-        离线 / 初始化阶段                 在线切换阶段
-Teacher A ─┐                               GPU: A
-           ├─ 相同 serving layout ─→ Patch(A→B) ─→ 恢复 B
-Teacher B ─┘          预计算并缓存           只传 patch
+                     Offline / initialization
+                          Anchor R
+                  ┌──────────┼──────────┐
+                D₁          D₂         … Dₖ
+                  └──────────┼──────────┘
+                    shared DeltaStore
+                     /      |       \
+                Replica 0 Replica 1 Replica n
+                  T₁→T₄    T₂→T₈    Tₖ→T₃
+                    each requests only needed deltas
 ```
+
+A→B 是任意一次切换的局部表示，不是系统只能管理两个 teacher。该设计不依赖全局固定切换序列，也不为每个 replica 复制全部 teacher 缓存。
 
 **核心不变量：** 对允许的 dtype/layout/model state，应用 patch 后的目标权重应与同一环境下正常全量加载 B 的权重逐 bit 一致。因此不引入额外的量化或数值近似，也不改 OPD loss、数据路由或教师选择语义。
 
@@ -47,8 +61,9 @@ Teacher B ─┘          预计算并缓存           只传 patch
 
 - 同一 base 的全参数微调 teacher，冻结版本。
 - 单机、vLLM、BF16、同架构和 tokenizer，固定 TP 拓扑及相同运行时权重布局。先 TP=1，再 TP=2。
-- 一个 teacher replica 至多承载一个 active teacher；支持 A→B→A 的原地切换。
-- 预计算 delta，缓存于本机 CPU memory / 磁盘缓存；首次加载及不适合 delta 的切换保留正常 dense load。
+- 支持任意数量 K 的兼容 teacher，由一个或多个 shared replicas 分担评分；每个 replica 保持独立 active teacher / version，可在任意 teacher 之间原地切换。
+- 核心架构限制 O(K) 个 anchor-relative delta，加一个共享 anchor；不存储 O(K²) 全部 pairwise patches。首版缓存于本机共享 CPU/mmap，不要求所有 teacher 数据同时驻留内存。
+- 首次加载及同一兼容组内不适合 delta 的切换保留正常 dense load；不同兼容组由匹配的 replica/pool 服务，必要时重建 engine，不假设架构不同的 teacher 可原地 full overwrite。
 - 最初验证不依赖尚未合并的 shared-teacher PR；manager 集成待社区确定复用路径。
 
 ### Non-goals
@@ -72,7 +87,9 @@ Teacher B ─┘          预计算并缓存           只传 patch
  TeacherWeightSwitcher
      ├─ FullWeightLoader        (existing fallback)
      └─ StaticDeltaLoader
-           ├─ DeltaStore        (CPU memory / local cache)
+           ├─ TeacherRegistry   (group, anchor, teacher version)
+           ├─ DeltaStore        (shared rank-local shards)
+           ├─ SwitchPlanner     (compose two deltas / dense fallback)
            └─ ApplyPatch        (live rank-local tensors)
      │
      ▼
@@ -84,17 +101,28 @@ Teacher B ─┘          预计算并缓存           只传 patch
 
 ### 4.1 Offline patch preparation
 
-对每个兼容的 teacher 和目标 replica 的 TP rank，使用与正常 serving 加载相同的加载、布局转换及 dtype，得到该 rank 的实际权重表示。对 source 与 target 逐 tensor 比较其字节。
+将 teacher 按架构、dtype、运行时权重布局、TP topology 等兼容条件分组。每组选择一个固定 anchor R（优先可信的共同 base checkpoint，也可选组内 teacher）。对每个 teacher Tᵢ 和 TP rank，使用与正常 serving 加载相同的加载及布局转换，得到实际 rank-local 权重表示。
 
-最小 PoC 实现以下对照：
+定义每个 teacher 的可逆差分：
 
-- **Dense copy**：完整目标 tensor，作为同一缓存介质上的强 baseline 与 fallback。
-- **Sparse overwrite（lossless）**：将两份 BF16 tensor 看作 uint16 bit pattern，提取变化位置及目标的原始 BF16 bytes。切换时在原 tensor 上覆盖，以精确恢复目标值。
-- **XOR + lossless compression（候选）**：比较两份权重的原始 bits，编码 XOR stream，评估压缩率与解码开销；由测量结果决定是否在第一版实现 GPU 解码。
+`Dᵢ = bits(Wᵢ) XOR bits(W_R)`
 
-不采用低精度数值减法再加回的方案。即便量化后的权重看起来差异很小，数学加法的 rounding 也可能导致多次切换产生漂移。
+逐 tensor 处理，固定 layout 中的 XOR 精确可逆。在运行时，GPU 已持有 W_A，目标 W_B 满足：
 
-无压缩的 int32 index + BF16 value 格式，其 payload 比例约为 3ρ（ρ 为发生 bitwise 变化的元素比例，忽略 meta）。当 ρ ≥ 1/3 时直接 dense copy 在字节数上已经更优。实际切换还需考虑 scatter、解码、staging 与 GPU 内存带宽，因此 fallback 阈值应由 benchmark 决定，不硬编码 1/3 作为性能阈值。
+`bits(W_B) = bits(W_A) XOR D_A XOR D_B`
+
+不需要先把完整 anchor 载入 GPU。可以先合并两个 delta 再 apply，也可以依次 apply，但必须在完整成功后才允许推理请求进入。
+
+**Codec 仍是待测变量。** 最小 PoC 实现 / 测量以下对照：
+
+- **Dense copy**：完整目标 tensor，作为同介质、同布局 baseline 与 fallback。
+- **Sparse XOR（可逆、lossless）**：非零 XOR word 的 index + 原始 XOR bits，支持 anchor composition；BF16 可用 16-bit word，以 uint16 bit pattern 表示。
+- **Compressed XOR stream（可逆、lossless）**：对 XOR stream 评估按块与通用无损压缩格式。可在 GPU 解码，具体 codec 由真实 checkpoint 的压缩率与 apply latency 决定。
+- **Direct sparse overwrite（lossless）**：对 A→B 存变化位置及 B 的绝对值，用作单次切换的对照或热门 pair 加速缓存；它本身不可逆，不作为 O(K) canonical store 的唯一形式。
+
+不采用低精度数值减法再加回。数值 rounding 会使重复切换可能产生漂移。
+
+无压缩 int32 index + BF16 word 的单份 sparse payload 约为 3ρ 倍完整 tensor（忽略 meta）。ρ ≥ 1/3 时 dense bytes 更少。基于 anchor 的一次切换常需要两份编码 delta，因而不能只比较单份的压缩率。实际 fallback 选择需要计入两份读取、解码、scatter、staging 和 GPU 内存带宽，由 benchmark 驱动。
 
 ### 4.2 Layout and precision
 
@@ -102,7 +130,7 @@ Teacher B ─┘          预计算并缓存           只传 patch
 
 patch metadata 至少包含：
 
-- source / target checkpoint identity、固定版本；
+- anchor 与 teacher checkpoint identity、固定版本；switch plan 明确 source/target 版本及两份 delta 的 checksum；
 - tensor name、shape、stride、dtype，及必要的 layout fingerprint；
 - backend/version、TP layout、rank；
 - codec、payload length、完整性 checksum。
@@ -114,31 +142,29 @@ patch metadata 至少包含：
 ### 4.3 Online switching protocol
 
 1. 控制面选出目标 B，停止向当前 replica 派发 A 的新请求，等待在途评分完成。
-2. 校验该 replica 所有 ranks 的当前 teacher version、patch 身份及 layout。
-3. 从缓存读取对应的 patch，通过 PCIe H2D（未来可替换为 RDMA）传至各 GPU；按 bucket 解码 / 原地 apply，避免额外全 model GPU buffer。
+2. 校验该 replica 所有 ranks 的当前 teacher version、compatibility group、anchor 与 layout。若目标与当前相同则跳过切换。
+3. 规划 A→B 路径：默认读取 D_A 和 D_B 的 rank-local shard，按 bucket 通过 PCIe H2D 传输并可逆 apply；若存在有效 direct pair cache，可以用一份 patch；如果总开销预计超过 full copy，走 dense fallback。传输与解码可流水，避免全量 GPU staging buffer。未来 DeltaStore 可从分布式 DRAM 通过 RDMA 提供 shard。
 4. 确保所有 rank 的更新完成；清理旧 teacher 的 prefix/KV cache 及其他依赖权重的缓存。
 5. 只有在全 rank 成功后才切换 active teacher 标记，并重新开放 scoring。任何中途失败都使 replica 进入不可服务状态，必须全量恢复或重建，不能继续使用可能混有 A、B 的 tensor。
 
-首次 cold load、source version 不匹配、teacher 变更、layout 变更、全部权重已从 HBM 释放时，走 dense load。静态 delta 依赖正在 GPU 上的正确 base，而不是仅凭 teacher ID 猜测 base。
+首次 cold load、source version 不匹配、目标 checkpoint 更新且 patch 缓存失效、layout 变更、全部权重已从 HBM 释放时，走兼容的 dense load 或重建。静态 delta 依赖正在 GPU 上的正确 base，而不是仅凭 teacher ID 猜测 base。
 
 ### 4.4 Storage strategy
 
-第一阶段只测试 2–3 个 teacher，允许 pairwise patch：
+多 teacher 才是目标使用场景，因此从第一版 registry / store contract 就避免 quadratic pair explosion。
 
-- K 个 teacher，最多 O(K²) pair；热切换一次只消费一份 patch。
-- 简单直观、查询成本低，适合测量 A→B 的真实 delta 收益。
+| Storage scheme | K 个 teacher 的 canonical cache | 单次 A→B | 适用场景 |
+|---|---|---|---|
+| Full checkpoints | K 份 full weights | 1 份 full weights | baseline / fallback |
+| All pairwise patches | K(K−1) 份有向 patch（可逆也有 K(K−1)/2 pair） | 1 份 patch | 仅小规模 oracle 对照，不作为架构 |
+| **Shared anchor + reversible deltas** | 1 份 anchor + K 份 delta（O(K)） | 最多 2 份 delta | 默认架构 |
+| Anchor + bounded direct-pair cache | O(K) + 固定字节预算 | 热门 pair 1 份 patch | 后续优化 |
 
-若有几十个 teacher，下一阶段考虑相对于固定 anchor teacher R 的可逆 XOR delta：
+例如 40 个 teacher 的有向 all-pair 方案可能需要 1,560 份 patch，而 anchor-relative 仅需最多 40 份。O(K) 是 delta 数量的复杂度；若差异不可压缩，实际字节数仍可能接近 K 份完整模型。不能以此替代真实容量测量。
 
-```text
-D_A = bits(A) XOR bits(R)
-D_B = bits(B) XOR bits(R)
-bits(B) = bits(A) XOR D_A XOR D_B
-```
+DeltaStore 以 `(compatibility_group, anchor_version, teacher_version, rank, layout)` 寻址，共享缓存同一份 immutable patch，而非每 replica 复制一套 teacher 数据。第一版为 node-local CPU/mmap；长期设计允许按 rank shard 分布式存放、在本地有界缓存热门数据，并预取下一个 teacher 的 shard。新增或更新 teacher 时只生成该 teacher 的 anchor-relative delta，旧版本因 manifest 变更失效，不重新计算所有 pair。
 
-可将相对 delta 缓存规模降到 O(K)，代价是每次切换可能读取 / apply 两份 patch。可以进一步对热门 teacher pair 缓存直接 patch。若使用 sparse overwrite 而不是 XOR，则必须另外保存撤销值或设计可逆 patch，不可直接做上述 XOR composition。
-
-第一版保留磁盘上的 dense checkpoints 作为恢复源，不承诺同时删除所有 full checkpoint 或重复的 CPU cache。
+热切换可按压缩后大小与测得的解码成本，在两份 anchor delta、已缓存直接 pair delta、全量加载之间选择。可逆使用 XOR；若选择 sparse overwrite 必须附带恢复 anchor 的原始值或采用其他可逆表达。全量 checkpoints 仍保留在持久存储用于 cold load / fallback；没有要求 K 份 full weights 也常驻 CPU。
 
 ### 4.5 Suggested API (illustrative)
 
@@ -150,8 +176,10 @@ distillation:
   # 仅在兼容的 shared teacher execution mode 下启用
   teacher_weight_swap:
     backend: full     # full | static_delta
-    codec: sparse_overwrite
+    codec: auto_lossless_xor
+    anchor: /path/to/shared_base
     cache_dir: /path/to/teacher_cache
+    # max_cache_bytes: ...  # 共享缓存预算；hot-pair cache 默认为关闭
 ```
 
 不要把 delta 强耦合到调度策略。现有 `delta_sharded` 的 bitwise diff / sparse encode / apply 语义可以作为参考或复用的小模块；其 trainer-side snapshot、rank-0 gather 与 NCCL broadcast 不适合直接移植到静态 teacher 的数据路径。
@@ -176,18 +204,21 @@ distillation:
 
 ### Experiment A: checkpoint compressibility（无需 GPU）
 
-- 从一个小型公开 base 出发，例如 Qwen2.5-0.5B 或 1.5B。挑选至少两份可核实确实从同一 checkpoint 初始化的全参 fine-tune teacher；如果没有合适公开 checkpoint，再做两条小规模独立微调训练，保存不同训练阶段。
-- synthetic sparse perturbation 仅用于单元测试和速度上限，不能作为真实 teacher 稀疏率的主要证据。
-- 分别测 A→B、B→C、C→A、base→teacher：
+- 从一个小型公开 base 出发，例如 Qwen2.5-0.5B 或 1.5B。挑选至少三份、最好 4–8 份可核实同源的全参 fine-tune teacher；如果没有合适公开 checkpoint，再做多条小规模独立微调训练，保存不同阶段。
+- synthetic sparse perturbation 仅用于单元测试、规模扩展（例如模拟 K=16/40）和速度上限，不作为真实 teacher 稀疏率的主要证据。
+- 对每个 teacher 测 anchor-relative delta，并抽样 pairwise switch 作为对照：
   - per-tensor / layer 的 bitwise changed ratio；
-  - sparse overwrite、完整权重压缩、XOR 压缩后的 bytes；
-  - delta 预处理耗时与总缓存占用。
+  - sparse XOR、XOR stream 压缩与 full checkpoint 压缩；直接 sparse overwrite 作为 oracle；
+  - 逐 teacher 新增的预处理耗时及增量缓存占用；
+  - 实际 A→B 读两份 compressed delta 的总 bytes（与直接 pair 与 full 对照）；
+  - K=2/4/8/16/40 时 registry / metadata、缓存字节与冷/热切换压力。证明实现没有构建 K² pair 表。
 - 若真实 checkpoint 接近不可压缩或实际性能无优势，先调整 codec / representation 或停止推进；不把同源当成充分条件。
 
-### Experiment B: correctness & single-replica microbenchmark
+### Experiment B: correctness & replica microbenchmark
 
 - TP=1 BF16 小模型，基线为相同 GPU/缓存介质、相同 live layout 的 full H2D overwrite。另记录 checkpoint cold reload，但不混入基线。
-- 多次循环 A→B→C→A，检查每个目标 tensor bytewise 相等；固定输入、batch 和执行设置，比较 teacher logprob 与 dense-loaded target。观察序列多次切换后是否有 drift。
+- 随机生成多 teacher 切换序列（包括例如 A→C→B→D→A、重复同 teacher、冷 teacher、跨 replica 并发），检查每个目标 tensor bytewise 相等；固定输入、batch 和执行设置比较 teacher logprob 与 dense-loaded target。多轮随机切换验证无 drift。
+- 加入 teacher 或更新其版本时只重算该 teacher 的 delta；已有 teacher 与其他 replica 的缓存不受影响。
 - 检查 empty delta、dense fallback、错误 base version、错误 layout、切换中断后恢复。
 - 分开记录 transport bytes、H2D、decode/apply、cache invalidation 与完整 switch p50/p95，额外记录 GPU / host memory。
 - 比较小模型上 full copy 与 sparse overhead；必要时增加模型尺寸或限速但单独标注实验设置。
@@ -195,26 +226,30 @@ distillation:
 ### Experiment C: multi-rank & MOPD integration
 
 - TP=2 同一模型，确认每 rank patch 对应正确 local layout，所有 rank 一致提交 target version；后续再评估 PP/EP。
-- 在固定 teacher routing、固定 fleet size、相同数据和请求序列下比较 dense swap 与 static delta swap。
+- 在固定 teacher routing、固定 fleet size、相同数据和请求序列下比较 dense swap 与 static delta swap；teacher count K 应显著大于 active replica 数量，测试均匀与 skewed 路由（例如 K=8/16/40 的逻辑规模，真实小模型数量按资源决定），分别衡量缓存冷启动和稳定运行。
 - 指标：teacher switch 次数、切换耗时、评分吞吐、GPU idle time、student step time、teacher signal 正确性。要比较同 GPU 数，不能把资源复用的收益错误归因于 delta。
 - 如果条件允许，最后比较真实小规模 MOPD run。第一阶段不承诺特定倍数加速。
 
 ## 7. Milestones / open questions
 
 1. **M0（先讨论）**：是否同意将静态 delta 作为独立的 weight-switch data plane，而不是与 scheduler 一起重做？
-2. **M1（CPU 实验）**：真实同源 teacher 的可压缩性是否足够？重点比较 sparse overwrite vs XOR compression vs dense compression。
-3. **M2（GPU PoC）**：BF16 TP=1/2，同 layout 原地恢复、故障恢复与公平性能对比。
-4. **M3（社区集成）**：优先讨论 #8610 等已有方案的复用边界，确定 config / lifecycle 接口，再提交最小 PR。
-5. **Future**：量化 code+scale delta、anchor/热门 pair cache、分布式缓存 + RDMA、异步 prefetch、cost-aware scheduler。
+2. **M1（CPU 实验）**：真实多 teacher 的 anchor-relative 可压缩性、双 delta 的切换字节成本与 K 线性扩展，比较 sparse XOR / XOR compression / dense compression。
+3. **M2（GPU PoC）**：BF16 TP=1/2、任意 teacher 切换、独立 replica version、原地恢复与故障恢复，做公平性能对比。
+4. **M3（社区集成）**：优先讨论 #8610 等已有方案的复用边界，确定共享 registry/store 与 config/lifecycle 接口，再提交最小 PR。
+5. **Future**：有界热门 pair cache、量化 code+scale delta、分布式缓存 + RDMA、异步 prefetch、cost-aware scheduler。
 
 ### 我们需要先决定的两件事
 
-- **第一阶段是否先把 sparse overwrite 当作 baseline，而把 XOR lossless 编码作为待测候选？** 我的建议是先测两类，不在数据出来前决定哪种格式是主方案。
+- **第一阶段是否采用 anchor-relative 可逆 delta 为 canonical store？** 建议是，因为明确支持几十个 teacher，而不是先实现 pairwise cache 再大改。具体 codec 在真实 checkpoint 测量后决定；direct sparse overwrite 保留作单次切换 oracle。
 - **我们是仅做独立 patch PoC，还是基于 #8610 的未合并分支完整迭代？** 我的建议是独立 PoC 优先，测试承载、格式与精度假设，再与 #8610 作者/maintainer 协调集成，避免重复实现 scheduler。
 
 ## References
 
 - [MiniMax Forge V2.0 — Delta-Based Expert Hot-Switching](https://www.minimax.io/blog/forge-v2)
+- [Hugging Face: Shipping a Trillion Parameters With a Hub Bucket — Delta Weight Sync in TRL](https://huggingface.co/blog/delta-weight-sync)
+- [TRL #5417 — initial Xet buckets experiment](https://github.com/huggingface/trl/pull/5417)
+- [TRL #5937 — follow-up AdamW inversion / native sparse transfer experiment](https://github.com/huggingface/trl/pull/5937)
+- [VERL #6974 — merged sharded delta weight sync](https://github.com/verl-project/verl/pull/6974)
 - [VERL delta weight sync design (pinned source)](https://github.com/verl-project/verl/blob/16b9826e7b43bb1fad86ab958ff0d1ee1c387ee1/docs/advance/delta_weight_sync.md)
 - [VERL MOPD teacher manager (pinned source)](https://github.com/verl-project/verl/blob/16b9826e7b43bb1fad86ab958ff0d1ee1c387ee1/verl/experimental/teacher_loop/teacher_model.py)
 - [#7060 Delta-Sharded tracking issue](https://github.com/verl-project/verl/issues/7060)
