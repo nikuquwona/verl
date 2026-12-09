@@ -29,11 +29,11 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.distributed as dist
-from checkpoints import load_triplet, raw
-from native_frames import CHUNK_BYTES
-from static_delta import TensorPatch, TensorSpec
-from switcher import WeightSwitcher
-from torch_runtime import TorchRuntime
+from examples.mopd_static_delta_sync.checkpoints import load_triplet, raw
+from verl.experimental.teacher_weights.native_frames import CHUNK_BYTES
+from verl.experimental.teacher_weights.static_delta import TensorPatch, TensorSpec
+from verl.experimental.teacher_weights.switcher import WeightSwitcher
+from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
 
 
 def size_study(states, cpu_codec="zlib1"):
@@ -258,7 +258,7 @@ def main():
     states = load_triplet(paths, rank, world, args.seed)
     codec = None
     if args.codec:
-        from nvcomp_codec import NvcompCodec
+        from verl.experimental.teacher_weights.nvcomp_codec import NvcompCodec
 
         codec = NvcompCodec("nvcomp-" + args.codec, device)
     if args.action == "sizes":

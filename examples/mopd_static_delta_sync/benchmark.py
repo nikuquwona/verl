@@ -22,7 +22,7 @@ import time
 
 import numpy as np
 
-from static_delta import AnchorDeltaStore, Replica
+from verl.experimental.teacher_weights.static_delta import AnchorDeltaStore, Replica
 
 
 def run(words: int, teacher_counts: list[int], densities: list[float], switches: int, seed: int):

@@ -19,9 +19,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from file_store import FileDeltaStore
-from static_delta import state_digest
-from switcher import WeightSwitcher
+from verl.experimental.teacher_weights.file_store import FileDeltaStore
+from verl.experimental.teacher_weights.static_delta import state_digest
+from verl.experimental.teacher_weights.switcher import WeightSwitcher
 
 try:
     import torch
@@ -135,7 +135,7 @@ class SwitchTests(unittest.TestCase):
 @unittest.skipIf(torch is None, "requires torch")
 class TorchTests(unittest.TestCase):
     def test_float_bits_in_place(self):
-        from torch_runtime import TorchRuntime
+        from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
 
         bits = torch.tensor([0, -2147483648, 0x7FC01234], dtype=torch.int32)
         live = bits.clone().view(torch.float32)
@@ -159,7 +159,7 @@ class TorchTests(unittest.TestCase):
                 TorchRuntime({"w": live}, layout_id="TP2/r0").validate_layout(store)
 
     def test_canonical_tied_parameter(self):
-        from torch_runtime import TorchRuntime
+        from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
 
         model = torch.nn.Module()
         model.emb = torch.nn.Embedding(4, 2)

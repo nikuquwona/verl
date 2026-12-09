@@ -18,8 +18,8 @@ from contextlib import nullcontext
 
 import numpy as np
 import torch
-from native_frames import ALGORITHMS, CHUNK_BYTES, frames, pack_frame
-from static_delta import TensorPatch, TensorSpec
+from verl.experimental.teacher_weights.native_frames import ALGORITHMS, CHUNK_BYTES, frames, pack_frame
+from verl.experimental.teacher_weights.static_delta import TensorPatch, TensorSpec
 
 
 class NvcompCodec:

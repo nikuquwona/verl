@@ -21,9 +21,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from file_store import PatchInfo
-from native_frames import CHUNK_BYTES, frames, header_bytes, pack_frame
-from static_delta import TensorSpec
+from verl.experimental.teacher_weights.file_store import PatchInfo
+from verl.experimental.teacher_weights.native_frames import CHUNK_BYTES, frames, header_bytes, pack_frame
+from verl.experimental.teacher_weights.static_delta import TensorSpec
 
 try:
     import torch
@@ -47,8 +47,8 @@ class FrameTests(unittest.TestCase):
 @unittest.skipIf(torch is None, "requires torch")
 class ExperimentTests(unittest.TestCase):
     def test_transfer_accounting(self):
-        from checkpoints import load_triplet
-        from measure import run_benchmark, size_study, verify_switch
+        from examples.mopd_static_delta_sync.checkpoints import load_triplet
+        from examples.mopd_static_delta_sync.measure import run_benchmark, size_study, verify_switch
 
         states = load_triplet([None] * 3, 0, 1, 17)
         sizes = size_study(states)
@@ -61,8 +61,8 @@ class ExperimentTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("safetensors"), "requires safetensors")
     def test_sharded_safetensors(self):
-        from checkpoints import load_triplet
-        from measure import verify_switch
+        from examples.mopd_static_delta_sync.checkpoints import load_triplet
+        from examples.mopd_static_delta_sync.measure import verify_switch
         from safetensors.torch import save_file
 
         with tempfile.TemporaryDirectory() as temp:
@@ -85,8 +85,8 @@ class ExperimentTests(unittest.TestCase):
                 load_triplet(paths, 0, 1, 17)
 
     def test_decode_adapter_calls_with_precomputed_config(self):
-        from nvcomp_codec import NvcompCodec
-        from static_delta import TensorPatch
+        from verl.experimental.teacher_weights.nvcomp_codec import NvcompCodec
+        from verl.experimental.teacher_weights.static_delta import TensorPatch
 
         # Exercise the transfer/decode/apply plumbing on CPU with an identity frame.
         # The separate CUDA test covers the actual NVIDIA codec.
@@ -126,9 +126,9 @@ class ExperimentTests(unittest.TestCase):
             importlib.import_module("nvidia.nvcomp")
         except ImportError:
             self.skipTest("requires NVIDIA nvCOMP Python")
-        from checkpoints import load_triplet
-        from measure import run_benchmark, verify_switch
-        from nvcomp_codec import NvcompCodec
+        from examples.mopd_static_delta_sync.checkpoints import load_triplet
+        from examples.mopd_static_delta_sync.measure import run_benchmark, verify_switch
+        from verl.experimental.teacher_weights.nvcomp_codec import NvcompCodec
 
         device = torch.device("cuda", torch.cuda.current_device())
         states = load_triplet([None] * 3, 0, 1, 17)

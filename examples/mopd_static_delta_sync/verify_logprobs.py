@@ -19,8 +19,8 @@ import tempfile
 from pathlib import Path
 
 import torch
-from switcher import WeightSwitcher
-from torch_runtime import TorchRuntime
+from verl.experimental.teacher_weights.switcher import WeightSwitcher
+from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
 
 
 def runtime(model):

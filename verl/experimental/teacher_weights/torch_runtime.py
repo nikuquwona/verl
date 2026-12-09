@@ -26,9 +26,9 @@ from typing import Mapping
 
 import numpy as np
 import torch
-from file_store import FileDeltaStore
-from native_frames import ALGORITHMS
-from static_delta import TeacherVersion, TensorPatch, TensorSpec, state_digest
+from verl.experimental.teacher_weights.file_store import FileDeltaStore
+from verl.experimental.teacher_weights.native_frames import ALGORITHMS
+from verl.experimental.teacher_weights.static_delta import TeacherVersion, TensorPatch, TensorSpec, state_digest
 
 TorchState = Mapping[str, torch.Tensor]
 _SIGNED_TORCH = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}

@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Protocol
 
 import numpy as np
-from file_store import FileDeltaStore
-from static_delta import TeacherVersion, TensorPatch
+from verl.experimental.teacher_weights.file_store import FileDeltaStore
+from verl.experimental.teacher_weights.static_delta import TeacherVersion, TensorPatch
 
 
 class Runtime(Protocol):

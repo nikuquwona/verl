@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from static_delta import AnchorDeltaStore, Replica, TensorPatch, state_digest
+from verl.experimental.teacher_weights.static_delta import AnchorDeltaStore, Replica, TensorPatch, state_digest
 
 
 class StaticDeltaTests(unittest.TestCase):

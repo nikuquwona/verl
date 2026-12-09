@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch_runtime import TorchRuntime, _words
+from verl.experimental.teacher_weights.torch_runtime import TorchRuntime, _words
 
 
 def load_checkpoint(path):

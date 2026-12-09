@@ -33,8 +33,8 @@ from types import MappingProxyType
 from typing import Mapping
 
 import numpy as np
-from native_frames import ALGORITHMS, header_bytes
-from static_delta import State, TeacherVersion, TensorPatch, TensorSpec, reject_overlapping_storage, state_digest
+from verl.experimental.teacher_weights.native_frames import ALGORITHMS, header_bytes
+from verl.experimental.teacher_weights.static_delta import State, TeacherVersion, TensorPatch, TensorSpec, reject_overlapping_storage, state_digest
 
 _FORMAT = 1
 _CODECS = {"zero", "raw", "sparse", "zlib", "zstd", *ALGORITHMS}
