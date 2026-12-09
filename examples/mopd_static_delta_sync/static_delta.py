@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import zlib
 from collections import Counter
 from dataclasses import dataclass
@@ -56,6 +57,14 @@ class TensorSpec:
     def word_dtype(self) -> np.dtype:
         return np.dtype(f"u{np.dtype(self.dtype).itemsize}")
 
+    @property
+    def numel(self) -> int:
+        return math.prod(self.shape)
+
+    @property
+    def nbytes(self) -> int:
+        return self.numel * self.word_dtype.itemsize
+
     def words(self, tensor: np.ndarray) -> np.ndarray:
         if self != TensorSpec.of(tensor):
             raise ValueError("tensor shape/dtype/layout mismatch")
@@ -73,7 +82,7 @@ class TensorPatch:
     checksum: bytes
 
     @classmethod
-    def encode(cls, anchor: np.ndarray, target: np.ndarray) -> TensorPatch:
+    def encode(cls, anchor: np.ndarray, target: np.ndarray, *, enable_zstd: bool = False) -> TensorPatch:
         spec = TensorSpec.of(anchor)
         delta = np.bitwise_xor(spec.words(anchor), spec.words(target))
         nnz = int(np.count_nonzero(delta))
@@ -82,6 +91,10 @@ class TensorPatch:
         else:
             raw = delta.tobytes()
             candidates = [("raw", raw), ("zlib", zlib.compress(raw, level=1))]
+            if enable_zstd:
+                import zstandard
+
+                candidates.append(("zstd", zstandard.ZstdCompressor(level=1).compress(raw)))
             # Avoid materializing an index list when even the raw dense stream
             # is smaller. Uint32 positions are local to this tensor.
             if delta.size <= 2**32 and nnz * (4 + delta.itemsize) < len(raw):
@@ -96,37 +109,49 @@ class TensorPatch:
     def nbytes(self) -> int:
         return len(self.payload)
 
+    def decode(self) -> tuple[np.ndarray | None, np.ndarray]:
+        """Return optional sparse indices and exact XOR words, not target values."""
+        if hashlib.sha256(self.payload).digest() != self.checksum:
+            raise ValueError("patch checksum mismatch")
+        dtype, size = self.spec.word_dtype, self.spec.numel
+        if self.codec == "zero":
+            if self.payload or self.nonzero_words:
+                raise ValueError("invalid zero patch")
+            return None, np.empty(0, dtype=dtype)
+        if self.codec == "sparse":
+            n = self.nonzero_words
+            if not 0 < n <= size or len(self.payload) != n * (4 + dtype.itemsize):
+                raise ValueError("invalid sparse payload length")
+            idx = np.frombuffer(self.payload, dtype="<u4", count=n)
+            if idx[-1] >= size or np.any(idx[1:] <= idx[:-1]):
+                raise ValueError("invalid, duplicate or unsorted sparse positions")
+            return idx, np.frombuffer(self.payload, dtype=dtype, offset=n * 4)
+        if self.codec == "zlib":
+            raw = zlib.decompress(self.payload)
+        elif self.codec == "zstd":
+            import zstandard
+
+            raw = zstandard.ZstdDecompressor().decompress(self.payload, max_output_size=self.spec.nbytes)
+        elif self.codec == "raw":
+            raw = self.payload
+        else:
+            raise ValueError(f"unknown codec: {self.codec}")
+        if len(raw) != self.spec.nbytes:
+            raise ValueError("invalid dense XOR payload length")
+        return None, np.frombuffer(raw, dtype=dtype)
+
     def apply_to(self, tensor: np.ndarray) -> None:
         """XOR in place; applying the same valid patch twice restores the input."""
         words = self.spec.words(tensor)
         if not words.flags.writeable:
             raise ValueError("target tensor is read-only")
-        if hashlib.sha256(self.payload).digest() != self.checksum:
-            raise ValueError("patch checksum mismatch")
+        idx, delta = self.decode()
         if self.codec == "zero":
-            if self.payload or self.nonzero_words:
-                raise ValueError("invalid zero patch")
             return
-        if self.codec == "sparse":
-            n = self.nonzero_words
-            if not 0 < n <= words.size or len(self.payload) != n * (4 + words.itemsize):
-                raise ValueError("invalid sparse payload length")
-            idx = np.frombuffer(self.payload, dtype="<u4", count=n)
-            if idx[-1] >= words.size or np.any(idx[1:] <= idx[:-1]):
-                raise ValueError("invalid, duplicate or unsorted sparse positions")
-            vals = np.frombuffer(self.payload, dtype=words.dtype, offset=n * 4)
-            words[idx] ^= vals
-            return
-        if self.codec == "zlib":
-            raw = zlib.decompress(self.payload)
-        elif self.codec == "raw":
-            raw = self.payload
+        if idx is not None:
+            words[idx] ^= delta
         else:
-            raise ValueError(f"unknown codec: {self.codec}")
-        if len(raw) != words.nbytes:
-            raise ValueError("invalid dense XOR payload length")
-        delta = np.frombuffer(raw, dtype=words.dtype)
-        np.bitwise_xor(words, delta, out=words)
+            np.bitwise_xor(words, delta, out=words)
 
 
 def reject_overlapping_storage(state: State) -> None:
