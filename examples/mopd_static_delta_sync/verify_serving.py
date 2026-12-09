@@ -43,7 +43,7 @@ def main():
     tp = d.teacher_models.teacher_model.inference.tensor_model_parallel_size
     if d.teacher_serving != "on_demand" or d.nnodes != 1 or d.n_gpus_per_node != tp or len(teachers) < 2:
         parser.error("use the one-node on-demand recipe with one shared TP1/TP2 replica and at least two teachers")
-    if args.compare and not d.teacher_weight_swap.verify_on_switch:
+    if args.compare and not d.teacher_weight_swap.get("verify_on_switch", True):
         parser.error("--compare requires distillation.teacher_weight_swap.verify_on_switch=true")
     if args.resident:
         if args.resident not in teachers or not args.output:
