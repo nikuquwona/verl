@@ -1,4 +1,4 @@
-# RFC（讨论稿 v0.3）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
+# RFC（讨论稿 v0.4）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
 **状态：** Design proposal / 尚未实施与性能验证
 **目标仓库：** verl-project/verl
@@ -286,16 +286,17 @@ distillation:
 
 ## 7. Milestones / open questions
 
-1. **M0（先讨论）**：是否同意将静态 delta 作为独立的 weight-switch data plane，而不是与 scheduler 一起重做？
+1. **M0（已确认）**：静态 delta 作为独立的 weight-switch data plane；采用 anchor-relative 可逆表示，先独立 PoC，不依赖 #8610。
 2. **M1（CPU 实验）**：真实多 teacher 的 anchor-relative 可压缩性、双 delta 的切换字节成本与 K 线性扩展，比较 sparse XOR / XOR compression / dense compression。
 3. **M2（GPU PoC）**：BF16 TP=1/2、任意 teacher 切换、独立 replica version、原地恢复与故障恢复，做公平性能对比。
 4. **M3（社区集成）**：优先讨论 #8610 等已有方案的复用边界，确定共享 registry/store 与 config/lifecycle 接口，再提交最小 PR。
 5. **Future**：有界热门 pair cache、量化 code+scale delta、分布式缓存 + RDMA、异步 prefetch、cost-aware scheduler。
 
-### 我们需要先决定的两件事
+### 已确认的设计决策（2026-12-09）
 
-- **第一阶段是否采用 anchor-relative 可逆 delta 为 canonical store？** 建议是，因为明确支持几十个 teacher，而不是先实现 pairwise cache 再大改。具体 codec 在真实 checkpoint 测量后决定；direct sparse overwrite 保留作单次切换 oracle。
-- **我们是仅做独立 patch PoC，还是基于 #8610 的未合并分支完整迭代？** 我的建议是独立 PoC 优先，测试承载、格式与精度假设，再与 #8610 作者/maintainer 协调集成，避免重复实现 scheduler。
+- **Canonical store：anchor-relative 可逆 delta。** 支持大量 teacher 是起始设计约束，而非后续功能。实际 codec 通过真实 checkpoint 与微基准决定，direct pair patch 仅作为对照或有界优化。
+- **独立 patch PoC：不依赖 #8610。** 先将核心 representation、codec、registry、version 校验与任意 teacher 切换做得简单、可独立测试。该阶段不改 trainer、scheduler、teacher lifecycle 或 vLLM 服务。完成正确性和 microbenchmark 后，再评估怎样与社区已有 shared fleet 工作配合。
+- **阶段顺序：** CPU bit-exact reference → 少量真实同源 checkpoint 的压缩实验 → TP=1/2 GPU PoC → 社区集成。避免把 synthetic sparsity 测试或 CPU timings 宣称为模型或 GPU 性能结果。
 
 ## References
 
