@@ -22,6 +22,8 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
 
 - **Model delta compression / serving prior art.** [ZipLLM / BitX (NSDI 2026), §4.2](https://arxiv.org/html/2505.06252v3) 对齐 base 与 fine-tune tensor，按 bit XOR，再用 Zstd 等无损 codec 压缩；即使大部分 word 有变化，仍可利用未变化的 bit。其 54.1% 是 3,048 个模型的组合存储去重与压缩结果，不是 teacher swap 传输或 GPU latency。[FM-Delta (NeurIPS 2024)](https://proceedings.nips.cc/paper_files/paper/2024/hash/7b75a7339dfb256ee4b4bec028a6890b-Abstract-Conference.html) 以整数映射和熵编码实现同源模型的无损 delta 存储。[DeltaZip (EuroSys 2025)](https://arxiv.org/abs/2312.05215) 则面向多全参微调模型 serving，通过剪枝、量化和 base/delta 分离计算实现有损压缩与服务复用。
 
+- **ULPack — reference-conditioned lossless compression.** [ULPack v2（§3.2、Table 2）](https://arxiv.org/html/2610.14184v2) 在有序整数域编码 residual，并利用 reference weight 的 exponent 作为熵解码上下文。其三组 BF16 OLMo-2 1B RLVR 相邻训练 checkpoint 的 mean delta/payload 为 4.46%，FM-Delta 为 6.36%，XOR+Zstd-19 为 8.51%（不计 anchor）。这不是跨领域冻结 teacher 的测量。与独立可解码的 XOR mask 不同，ULPack 原方案解码 $R$-relative patch 依赖 $R$ 的 exponent；只有当前 teacher $A$ 在显存时，不能直接解码目标 patch 而不重建或额外保存 reference 上下文。因此本 RFC 先保留可组合的 XOR 数据面，再以实际切换延迟和字节数评估其他 codec。
+
 **本 RFC 的目标：** 将已有的静态模型 delta 与 VERL 动态权重传输思想应用于 MOPD，提供可寻址、跨 replica 复用、存储随 teacher 数量线性增长的 delta 数据面。Anchor-relative / XOR 压缩本身并非新发明；关注的是固定 serving layout 中的无损原地 teacher 切换、版本与故障语义，以及在 VERL 的实际 switch latency/throughput 收益。无需实时计算训练权重差，也不要求每个 teacher 独占推理实例。
 
 ## 2. Key insight
@@ -362,6 +364,7 @@ except Exception:
 - [ZipLLM / BitX, NSDI 2026, §4.2](https://arxiv.org/html/2505.06252v3) · [implementation](https://github.com/ds2-lab/ZipLLM)
 - [FM-Delta, NeurIPS 2024](https://proceedings.nips.cc/paper_files/paper/2024/hash/7b75a7339dfb256ee4b4bec028a6890b-Abstract-Conference.html)
 - [DeltaZip, EuroSys 2025](https://arxiv.org/abs/2312.05215)
+- [ULPack v2 — Reference-Conditioned Lossless Compression of Checkpoint Trajectories](https://arxiv.org/html/2610.14184v2)
 - [MiniMax Forge V2.0 — Delta-Based Expert Hot-Switching](https://www.minimax.io/blog/forge-v2)
 - [Hugging Face: Shipping a Trillion Parameters With a Hub Bucket — Delta Weight Sync in TRL](https://huggingface.co/blog/delta-weight-sync)
 - [TRL #5417 — initial Xet buckets experiment](https://github.com/huggingface/trl/pull/5417)
