@@ -18,13 +18,25 @@ from pathlib import Path
 
 import numpy as np
 import torch
+
 from verl.experimental.teacher_weights.torch_runtime import TorchRuntime, _words
 
 
 def load_checkpoint(path):
+    path = Path(path)
+    if (path / "anchor.json").is_file():
+        from verl.experimental.teacher_weights.file_store import FileDeltaStore
+
+        snapshot = FileDeltaStore(path)
+        state = {}
+        for name in snapshot.specs:
+            words = torch.from_numpy(snapshot.anchor_tensor(name).copy())
+            dtype = getattr(torch, snapshot.logical_dtypes[name].removeprefix("torch."))
+            state[name] = words.view(dtype)
+        return state
+
     from safetensors import safe_open
 
-    path = Path(path)
     index = path / "model.safetensors.index.json"
     expected = None
     if path.is_file():

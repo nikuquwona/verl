@@ -61,9 +61,10 @@ class ExperimentTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("safetensors"), "requires safetensors")
     def test_sharded_safetensors(self):
+        from safetensors.torch import save_file
+
         from examples.mopd_static_delta_sync.checkpoints import load_triplet
         from examples.mopd_static_delta_sync.measure import verify_switch
-        from safetensors.torch import save_file
 
         with tempfile.TemporaryDirectory() as temp:
             paths = []
@@ -83,6 +84,20 @@ class ExperimentTests(unittest.TestCase):
             save_file({"code": torch.tensor([0], dtype=torch.uint8)}, str(root / "x.safetensors"))
             with self.assertRaisesRegex(ValueError, "dtype/shape"):
                 load_triplet(paths, 0, 1, 17)
+
+    def test_packed_snapshot_benchmark_inputs(self):
+        from examples.mopd_static_delta_sync.checkpoints import load_triplet
+        from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
+
+        states = load_triplet([None] * 3, 1, 2, 17)
+        with tempfile.TemporaryDirectory() as temp:
+            paths = [str(Path(temp) / "rank{rank}" / key) for key in ("anchor", "A", "B")]
+            for path, state in zip(paths, states, strict=True):
+                TorchRuntime(state, layout_id="tp2/r1").create_store(path.format(rank=1))
+            for expected, actual in zip(states, load_triplet(paths, 1, 2, 17), strict=True):
+                for name in expected:
+                    self.assertEqual(actual[name].dtype, expected[name].dtype)
+                    self.assertTrue(torch.equal(actual[name].view(torch.uint8), expected[name].view(torch.uint8)))
 
     def test_decode_adapter_calls_with_precomputed_config(self):
         from verl.experimental.teacher_weights.nvcomp_codec import NvcompCodec

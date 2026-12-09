@@ -96,7 +96,7 @@ class TeacherWeightWorker:
         version = store.register(checkpoint, state, encoder=encoder)
         if version.digest != full.anchor_digest:
             raise ValueError("Full snapshot and delta target differ")
-        return version.digest
+        return {"snapshot": str(full.root), "digest": version.digest}
 
     def init_teacher_weights(self, cache_dir, anchor, teachers, codec):
         runtime, root = self._teacher_runtime(cache_dir, anchor, codec)
