@@ -29,11 +29,16 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.distributed as dist
-from examples.mopd_static_delta_sync.checkpoints import load_triplet, raw
+
 from verl.experimental.teacher_weights.native_frames import CHUNK_BYTES
 from verl.experimental.teacher_weights.static_delta import TensorPatch, TensorSpec
 from verl.experimental.teacher_weights.switcher import WeightSwitcher
 from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
+
+if __package__:
+    from .checkpoints import load_triplet, raw
+else:
+    from checkpoints import load_triplet, raw
 
 
 def size_study(states, cpu_codec="zlib1"):

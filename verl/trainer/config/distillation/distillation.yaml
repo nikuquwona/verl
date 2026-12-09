@@ -66,6 +66,15 @@ n_gpus_per_node: 8
 # Number of nodes in the distillation teacher resource pool
 nnodes: 0
 
+# Resident uses a separate pool slice per teacher. On-demand shares pool_size / TP replicas.
+teacher_serving: resident
+teacher_weight_swap:
+  _target_: verl.workers.config.TeacherWeightSwapConfig
+  backend: full
+  anchor: null
+  cache_dir: null
+  codec: auto
+
 # multi-teacher configs
 teacher_models:
 

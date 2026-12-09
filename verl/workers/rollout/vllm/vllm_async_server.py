@@ -152,6 +152,8 @@ class vLLMHttpServer:
     ```
     """
 
+    http_middleware = None
+
     def __init__(
         self,
         config,
@@ -637,6 +639,8 @@ class vLLMHttpServer:
         if "model_config" in build_app_sig.parameters:
             build_app_kwargs["model_config"] = engine_client.model_config
         app = build_app(args, **build_app_kwargs)
+        if self.http_middleware is not None:
+            app.add_middleware(self.http_middleware)
 
         init_app_sig = inspect.signature(init_app_state)
         if "vllm_config" in init_app_sig.parameters:

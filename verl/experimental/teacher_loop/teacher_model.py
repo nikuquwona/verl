@@ -15,6 +15,7 @@
 import asyncio
 import logging
 import os
+from dataclasses import replace
 
 from omegaconf import DictConfig, OmegaConf
 
@@ -99,6 +100,14 @@ class TeacherModelManager:
             )
             for replica_rank in range(num_replicas)
         ]
+        if self.distillation_config.teacher_serving == "on_demand":
+            import ray
+
+            from verl.workers.rollout.vllm.teacher_server import SharedTeacherServer
+
+            shared_server = ray.remote(SharedTeacherServer)
+            for replica in self.rollout_replicas:
+                replica.server_class = shared_server
         split_resource_pools = split_resource_pool(self.resource_pool, split_size=per_replica_world_size)
         assert len(split_resource_pools) == len(self.rollout_replicas)
         self._validate_replica_node_alignment(split_resource_pools, per_replica_world_size, gpus_per_node)
@@ -175,6 +184,17 @@ class TeacherModelManager:
         )
 
 
+class SharedTeacherClient(LLMServerClient):
+    def __init__(self, config, load_balancer_handle, teacher_key):
+        super().__init__(config, load_balancer_handle)
+        self.teacher_key = teacher_key
+
+    async def generate(self, **kwargs):
+        if kwargs.get("mm_processor_output"):
+            raise ValueError("Shared Qwen2 teachers accept only text prompts")
+        return await super().generate(teacher_key=self.teacher_key, **kwargs)
+
+
 class MultiTeacherModelManager:
     """Manages one inner `TeacherModelManager` per teacher model, keyed by each teacher's `key`."""
 
@@ -203,6 +223,35 @@ class MultiTeacherModelManager:
 
     def _initialize_teacher_model_managers(self):
         teacher_models = self.distillation_config.teacher_models
+        if self.distillation_config.teacher_serving == "on_demand":
+            from verl.experimental.teacher_weights.vllm import checkpoint_identity
+
+            swap = self.distillation_config.teacher_weight_swap
+            anchor, layout = checkpoint_identity(swap.anchor)
+            teachers = {}
+            for key, teacher in teacher_models.items():
+                identity, teacher_layout = checkpoint_identity(teacher.model_path)
+                if teacher_layout != layout:
+                    raise ValueError(f"Teacher {key!r} has different model/tokenizer settings from the anchor")
+                teachers[key] = identity
+            first = next(iter(teacher_models.values()))
+            pool_size = self.distillation_config.nnodes * self.distillation_config.n_gpus_per_node
+            shared = replace(
+                first, key="shared", model_path=swap.anchor, num_replicas=pool_size // first.per_replica_world_size
+            )
+            manager = TeacherModelManager(self.distillation_config, shared, self.resource_pool)
+            _run_all(
+                [
+                    s.initialize_teachers.remote(swap.cache_dir, anchor, teachers, swap.codec, swap.backend)
+                    for s in manager.server_handles
+                ]
+            )
+            for key in teacher_models:
+                self.teacher_model_managers[key] = manager
+                self.server_addresses[key] = manager.server_addresses
+                self.server_handles[key] = manager.server_handles
+                self.load_balancer_handle[key] = manager.load_balancer_handle
+            return
         split_sizes = [teacher.world_size for teacher in teacher_models.values()]
         split_pools = split_resource_pool(self.resource_pool, split_size=split_sizes)
 
@@ -219,6 +268,10 @@ class MultiTeacherModelManager:
 
     def get_client(self) -> dict[str, LLMServerClient]:
         """Get the LLMServerClient for each teacher model."""
+        if self.distillation_config.teacher_serving == "on_demand":
+            return {
+                key: SharedTeacherClient(self.config, handle, key) for key, handle in self.load_balancer_handle.items()
+            }
         teacher_clients = {}
         for key, manager in self.teacher_model_managers.items():
             teacher_clients[key] = LLMServerClient(

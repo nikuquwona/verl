@@ -22,7 +22,7 @@ from verl.utils.misc.config import omega_conf_to_dataclass
 
 from .rollout import RolloutConfig
 
-__all__ = ["DistillationLossConfig", "DistillationTeacherModelConfig", "DistillationConfig"]
+__all__ = ["DistillationLossConfig", "DistillationTeacherModelConfig", "TeacherWeightSwapConfig", "DistillationConfig"]
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -242,6 +242,14 @@ class DistillationTeacherModelConfig(BaseConfig):
 
 
 @dataclass
+class TeacherWeightSwapConfig(BaseConfig):
+    backend: str = "full"
+    anchor: Optional[str] = None
+    cache_dir: Optional[str] = None
+    codec: str = "auto"
+
+
+@dataclass
 class DistillationConfig(BaseConfig):
     """Configuration for on-policy distillation.
 
@@ -287,6 +295,8 @@ class DistillationConfig(BaseConfig):
     nnodes: int = 0
     teacher_models: dict[str, DistillationTeacherModelConfig] = field(default_factory=dict)
     teacher_key: str = "data_source"
+    teacher_serving: str = "resident"
+    teacher_weight_swap: TeacherWeightSwapConfig = field(default_factory=TeacherWeightSwapConfig)
     distillation_loss: DistillationLossConfig = field(default_factory=DistillationLossConfig)
 
     def __post_init__(self):
@@ -302,11 +312,62 @@ class DistillationConfig(BaseConfig):
             )
             teacher_world_size_sum += teacher_model.world_size
         total_pool_size = self.n_gpus_per_node * self.nnodes
+        if self.teacher_serving == "on_demand":
+            self._validate_shared_teachers(total_pool_size)
+            return
+        if self.teacher_serving != "resident":
+            raise ValueError("teacher_serving must be resident or on_demand")
+        swap = self.teacher_weight_swap
+        if swap.backend != "full" or swap.anchor or swap.cache_dir or swap.codec != "auto":
+            raise ValueError("teacher_weight_swap settings require teacher_serving=on_demand")
         if teacher_world_size_sum != total_pool_size:
             raise ValueError(
                 f"Sum of teacher (num_replicas * per_replica_world_size) ({teacher_world_size_sum}) must match "
                 f"the distillation resource pool size "
                 f"({self.n_gpus_per_node=} * {self.nnodes=} = {total_pool_size})."
+            )
+
+    def _validate_shared_teachers(self, pool_size: int):
+        from verl.experimental.teacher_weights.native_frames import ALGORITHMS
+
+        swap = self.teacher_weight_swap
+        if swap.backend not in ("full", "static_delta") or swap.codec not in ("auto", *ALGORITHMS):
+            raise ValueError("Unknown teacher weight swap backend or codec")
+        if not swap.anchor or not swap.cache_dir or not os.path.isabs(swap.cache_dir):
+            raise ValueError("On-demand teachers require an anchor and an absolute cache_dir")
+        settings = next(iter(self.teacher_models.values())).inference
+        if any(t.inference != settings for t in self.teacher_models.values()):
+            raise ValueError("Shared teachers must have identical inference settings")
+        if any(t.num_replicas for t in self.teacher_models.values()):
+            raise ValueError("Shared replica count comes from pool size / TP; omit per-teacher num_replicas")
+        tp = settings.tensor_model_parallel_size
+        if (
+            tp not in (1, 2)
+            or pool_size <= 0
+            or self.nnodes <= 0
+            or self.n_gpus_per_node <= 0
+            or self.n_gpus_per_node % tp
+        ):
+            raise ValueError("On-demand TP1/TP2 replicas require a positive teacher pool with TP dividing GPUs/node")
+        if (
+            settings.name != "vllm"
+            or settings.dtype != "bfloat16"
+            or not settings.enforce_eager
+            or settings.load_format not in ("auto", "safetensors")
+            or (settings.data_parallel_size, settings.pipeline_model_parallel_size, settings.expert_parallel_size)
+            != (1, 1, 1)
+            or settings.quantization.enabled
+            or settings.mtp.enable
+            or settings.mtp.enable_rollout
+            or settings.disaggregation.enabled
+            or settings.external_kv_cache_invalidation != "reset"
+            or settings.limit_images
+            or set(settings.engine_kwargs) - {"vllm"}
+            or set(settings.engine_kwargs.get("vllm", {})) - {"max_logprobs"}
+        ):
+            raise ValueError(
+                "On-demand requires eager dense BF16 vLLM with real weights, DP=PP=EP=1, "
+                "no MTP, quantization, multimodal inputs or custom engine overrides"
             )
 
     def _resolve_teacher_models(self) -> dict[str, DistillationTeacherModelConfig]:
@@ -326,7 +387,8 @@ class DistillationConfig(BaseConfig):
                     f"Single teacher's per_replica_world_size ({per_replica}) must divide the distillation "
                     f"resource pool size ({self.n_gpus_per_node=} * {self.nnodes=} = {pool_size})."
                 )
-            teacher_model.num_replicas = pool_size // per_replica
+            if self.teacher_serving != "on_demand":
+                teacher_model.num_replicas = pool_size // per_replica
             teacher_model.key = "default"
         else:
             # Multiple teachers: remove default single teacher config
