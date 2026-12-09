@@ -1,6 +1,8 @@
 # Static teacher delta sync
 
-The [MOPD RFC](../../docs/rfc/mopd_static_delta_sync.md) has a NumPy correctness oracle and a standalone Torch data plane for rank-local weight switching. The [Torch API](#torch-weight-switching) and [experiment commands](#reproduce-the-experiments) cover checkpoint sizing, bitwise verification, fixed-input logprobs, and TP1/TP2 microbenchmarks.
+The [MOPD RFC](../../docs/rfc/mopd_static_delta_sync.md) has a NumPy correctness oracle and a packaged Torch data plane for rank-local weight switching. The [Torch API](#torch-weight-switching) and [experiment commands](#reproduce-the-experiments) cover checkpoint sizing, bitwise verification, fixed-input logprobs, and TP1/TP2 microbenchmarks.
+
+For the training feature, see the [MOPD recipe, exporter and vLLM score comparison](../on_policy_distillation_trainer/README.md#shared-qwen2-teachers-with-static-delta-weights).
 
 ## Core contract
 
@@ -24,11 +26,11 @@ silently losing alias semantics.
 
 ## Minimal example
 
-From this directory:
+With this checkout installed:
 
 ```python
 import numpy as np
-from static_delta import AnchorDeltaStore, Replica
+from verl.experimental.teacher_weights.static_delta import AnchorDeltaStore, Replica
 
 anchor = {"weight_bits": np.array([0x3F80, 0x4000, 0x4040], dtype=np.uint16)}
 store = AnchorDeltaStore(anchor)
@@ -46,10 +48,10 @@ assert replica.weights["weight_bits"].tobytes() == anchor["weight_bits"].tobytes
 
 ## Run from the repository root
 
-Requires Python 3.10+ and NumPy. No model download or GPU required.
+Use an installed VERL checkout with the test dependencies, CPU PyTorch and safetensors.
 
 ```bash
-python3 -m unittest discover -s examples/mopd_static_delta_sync -p 'test_*.py' -v
+python -m pytest -q tests/experimental/teacher_loop tests/workers/config/test_distillation_config_on_cpu.py
 python3 examples/mopd_static_delta_sync/benchmark.py
 ```
 
@@ -81,13 +83,13 @@ hashes; **they are not GPU or MOPD throughput results**.
 
 ## Torch weight switching
 
-[WeightSwitcher.restore](switcher.py) applies the source and target patches to each live tensor. [TorchRuntime.apply_payload](torch_runtime.py) performs the in-place update on a same-width integer view. [FileDeltaStore](file_store.py) publishes an immutable anchor and one patch set per version. Teacher names may repeat across different content digests.
+[WeightSwitcher.restore](../../verl/experimental/teacher_weights/switcher.py) applies the source and target patches to each live tensor. [TorchRuntime.apply_payload](../../verl/experimental/teacher_weights/torch_runtime.py) performs the in-place update on a same-width integer view. [FileDeltaStore](../../verl/experimental/teacher_weights/file_store.py) publishes an immutable anchor and one patch set per version. Teacher names may repeat across different content digests.
 
 For example, given packed, named rank-local Torch tensor mappings `anchor`, `teacher_a`, `teacher_b`, and `live_a` already holding A, the executable sequence is
 
 ```python
-from switcher import WeightSwitcher
-from torch_runtime import TorchRuntime
+from verl.experimental.teacher_weights.switcher import WeightSwitcher
+from verl.experimental.teacher_weights.torch_runtime import TorchRuntime
 
 layout = "my-model/bf16/tp1/rank0/packing-v1"
 store = TorchRuntime(anchor, layout_id=layout).create_store("rank0-store")  # new directory
@@ -102,13 +104,13 @@ switcher.commit(plan)
 
 Use the same packing, dtype, names, tensor order within each buffer, and TP rank for the whole group. Include persistent code and scale tensors. Packed integer/float tensors of 1, 2, 4 or 8 bytes per element are supported. The runtime rejects overlapping and noncontiguous storage. For an eager module, use canonical named parameters and persistent buffers once; the tied embedding and output head then continue pointing to the same storage. [Working model example](verify_logprobs.py)
 
-One writer publishes versions offline. Each serving rank serializes its own switches. The caller drains inference work and joins other CUDA streams before restore, then invalidates old KV and confirms all ranks before publishing. A failed restore clears `active`; call `abort()` on peers, prepare the target in `full` mode, restore, verify, and only then commit. Supply `full_loader(version, name)` returning the independent checkpoint's CPU array in the store's raw word dtype for recovery from unavailable patches. Native GPU codecs require that loader for full recovery. [Runnable recovery test](test_switcher.py)
+One writer publishes versions offline. Each serving rank serializes its own switches. The caller drains inference work and joins other CUDA streams before restore, then invalidates old KV and confirms all ranks before publishing. A failed restore clears `active`; call `abort()` on peers, prepare the target in `full` mode, restore, verify, and only then commit. Supply `full_loader(version, name)` returning the independent checkpoint's CPU array in the store's raw word dtype for recovery from unavailable patches. Native GPU codecs require that loader for full recovery. [Runnable recovery test](../../tests/experimental/teacher_loop/test_switcher.py)
 
 In `auto` mode, two patches whose estimated H2D bytes meet or exceed one full copy select the full path. Debug verification hashes every live tensor before/after delta restore. With `verify=False` the caller owns exclusive mutation and version fencing.
 
 ## Reproduce the experiments
 
-Run the commands below from `examples/mopd_static_delta_sync`. Use Python 3.12, NumPy, PyTorch and safetensors. Install `zstandard` for CPU Zstd, `transformers` for the eager logprob check. The GPU experiments need a CUDA build of PyTorch. For native compression, install the NVIDIA Python wheel matching that CUDA major (for example `nvidia-nvcomp-cu12` or `nvidia-nvcomp-cu13`); use nvCOMP 5.3+ with `Codec.decompression_config` and use the same version to produce and consume native frames. The adapter binds a codec to one CUDA stream. It parses the header on first decode for each distinct output size, then passes the cached config into subsequent decodes. [NVIDIA API](https://docs.nvidia.com/cuda/nvcomp/py_api.html) · [NVIDIA release notes](https://docs.nvidia.com/cuda/nvcomp/release_notes.html)
+Run the commands below from `examples/mopd_static_delta_sync`. Use Python 3.12 with this VERL checkout installed, NumPy, PyTorch and safetensors. Install `zstandard` for CPU Zstd, `transformers` for the eager logprob check. The GPU experiments need a CUDA build of PyTorch. For native compression, install the NVIDIA Python wheel matching that CUDA major (for example `nvidia-nvcomp-cu12` or `nvidia-nvcomp-cu13`); use nvCOMP 5.3+ with `Codec.decompression_config` and use the same version to produce and consume native frames. The adapter binds a codec to one CUDA stream. It parses the header on first decode for each distinct output size, then passes the cached config into subsequent decodes. [NVIDIA API](https://docs.nvidia.com/cuda/nvcomp/py_api.html) · [NVIDIA release notes](https://docs.nvidia.com/cuda/nvcomp/release_notes.html)
 
 ### CPU sizes and correctness
 
@@ -143,10 +145,10 @@ All four modes read from resident pageable host memory. Full copies write direct
 
 `wall_ms` includes host staging, patch integrity checks on encoded paths, device work and final stream synchronization. Encoding, source reset, full-state digest checks and barriers fall outside that interval. A separate profiled iteration supplies CUDA-event intervals for transfer, decode and apply. The CPU wall clock is used for CPU smoke runs. `max_rank_p50_ms` and `max_rank_p95_ms` summarize per-iteration slowest-rank times. `torch_peak_temp_bytes` measures incremental Torch allocations above live weights; profile a separate run with Nsight Systems CUDA memory tracing for the external nvCOMP workspace, CUDA context and allocator reserves. Keep GPU, dtype, inputs, host medium and warmups fixed across modes.
 
-For TP2, give each process the export produced by the matching serving rank. Ordinary Hugging Face checkpoint file shards partition the storage files and do not specify tensor-parallel layout. Use a free loopback port on a single host. The verification harness exchanges readiness through the torchrun rendezvous store before committing each target. It executes no serving requests.
+For TP2, give each process the packed snapshot produced by its serving rank. The training recipe’s `export_vllm.py` prints a `snapshot` directory for each rank. Set `BASE_SNAPSHOT`, `A_SNAPSHOT` and `B_SNAPSHOT` to those three exported paths, replacing `rank0` with literal `rank{rank}` in each. The microbenchmark reads the exported raw words with their logical dtype and validates each tensor checksum. Ordinary Hugging Face checkpoint file shards partition the storage files and do not specify tensor-parallel layout. Use a free loopback port on a single host. The verification harness exchanges readiness through the torchrun rendezvous store before committing each target. It executes no serving requests.
 
 ```bash
-tp=(--anchor '/exports/base/rank-{rank}' --a '/exports/A/rank-{rank}' --b '/exports/B/rank-{rank}')
+tp=(--anchor "$BASE_SNAPSHOT" --a "$A_SNAPSHOT" --b "$B_SNAPSHOT")
 launch=(torchrun --nnodes=1 --nproc-per-node=2 --master-addr=127.0.0.1 --master-port=29500)
 "${launch[@]}" measure.py verify "${tp[@]}" --device cuda --codec lz4
 "${launch[@]}" measure.py bench "${tp[@]}" --device cuda --mode compressed-xor --codec lz4

@@ -1,14 +1,14 @@
 # RFC（讨论稿 v0.4）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
-**状态：** 独立 Torch 数据面与 TP1/TP2 实验入口已实现，合成 CPU 验证通过。下一阶段需要真实 teacher 和 GPU。
-**目标仓库：** verl-project/verl
+**状态：** 本 fork 已将静态 delta 接入 VERL 的 MOPD 训练评分路径，支持可选的共享 vLLM teacher replica。CPU 回归已通过。真实模型、Ray/vLLM GPU 评分与训练性能待验证。
+**实现分支：** [nikuquwona/verl · mopd-static-delta-sync](https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync)
 **基线：** upstream main @ `16b9826e7b43bb1fad86ab958ff0d1ee1c387ee1`（2026-12-09）
 
 ## 1. Motivation
 
 MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 student rollout 的不同轨迹提供 logprobs 或 hidden states。Teacher 本身在蒸馏阶段是冻结的。
 
-当前 VERL 的 MOPD 将 GPU pool 按 teacher 划分，每个 teacher 持有独立的推理实例。这在 teacher 数量大、各领域流量不均匀时，会造成 GPU 利用率与显存开销问题。
+默认 resident 模式将 teacher GPU pool 按 teacher 划分，每个 teacher 持有独立的推理实例。这在 teacher 数量大、各领域流量不均匀时，会造成 GPU 利用率与显存开销问题。
 
 已有 teacher offload / shared-serving 方案尝试复用 GPU，但仍需在切换时加载整份目标权重。对 BF16 的 $N$ 参数模型，每次全量切换搬运约 $2N$ bytes。即使权重已预加载到 CPU 内存、无需读盘，H2D/跨节点通信仍可能成为瓶颈。
 
@@ -81,7 +81,7 @@ A→B 是任意一次切换的局部表示，不是系统只能管理两个 teac
 - 支持任意数量 K 的兼容 teacher，由一个或多个 shared replicas 分担评分；每个 replica 保持独立 active teacher / version，可在任意 teacher 之间原地切换。
 - 核心架构限制 $O(K)$ 个 anchor-relative delta，加一个共享 anchor；不存储 $O(K^2)$ 全部 pairwise patches。首版缓存于本机共享 CPU/mmap，不要求所有 teacher 数据同时驻留内存。
 - 首次加载及同一兼容组内不适合 delta 的切换保留正常 dense load；不同兼容组由匹配的 replica/pool 服务，必要时重建 engine，不假设架构不同的 teacher 可原地 full overwrite。
-- 最初验证不依赖尚未合并的 shared-teacher PR；manager 集成待社区确定复用路径。
+- 本 fork 通过 MultiTeacherModelManager 复用现有 teacher pool、路由和评分调用，上游 shared-teacher PR 保持独立。
 
 ### Non-goals
 
@@ -222,25 +222,24 @@ DeltaStore 以 `(compatibility_group, anchor_version, teacher_version, rank, lay
 
 热切换可按压缩后大小与测得的解码成本，在两份 anchor delta、已缓存直接 pair delta、全量加载之间选择。可逆使用 XOR；若选择 sparse overwrite 必须附带恢复 anchor 的原始值或采用其他可逆表达。全量 checkpoints 仍保留在持久存储用于 cold load / fallback；没有要求 K 份 full weights 也常驻 CPU。
 
-### 4.5 Suggested API (illustrative)
+### 4.5 本 fork 的训练配置
 
-最终接口需与 community 当前 shared fleet / reload 设计一致。建议将策略设计成可选项，默认保持原行为：
+训练入口使用以下 Hydra 配置；默认值为 `teacher_serving: resident`。同一共享调度路径可以选择 full 或 static_delta。
 
 ```yaml
 distillation:
   enabled: true
-  # 仅在兼容的 shared teacher execution mode 下启用
+  teacher_serving: on_demand
   teacher_weight_swap:
     backend: full     # full | static_delta
-    codec: auto_lossless_xor
+    codec: auto      # auto | nvcomp-lz4 | nvcomp-zstd | nvcomp-ans
     anchor: /path/to/shared_base
     cache_dir: /path/to/teacher_cache
-    # max_cache_bytes: ...  # 共享缓存预算；hot-pair cache 默认为关闭
 ```
 
 不要把 delta 强耦合到调度策略。现有 `delta_sharded` 的 bitwise diff / sparse encode / apply 语义可以作为参考或复用的小模块；其 trainer-side snapshot、rank-0 gather 与 NCCL broadcast 不适合直接移植到静态 teacher 的数据路径。
 
-### 4.6 Implementation sketch（待讨论）
+### 4.6 协议示意
 
 三个核心抽象保持独立：`DeltaStore` 持久化不可变 anchor delta；`Codec` 负责无损编码/解码与实际传输字节预算；`WeightSwitcher` 只管理 live tensors 和 active 版本，不负责调度。
 
@@ -338,21 +337,24 @@ except Exception:
 1. **M0（已确认）**：静态 delta 作为独立的 weight-switch data plane；采用 anchor-relative 可逆表示，先独立 PoC，不依赖 #8610。
 2. **M1（CPU 实验）**：真实多 teacher 的 anchor-relative 可压缩性、双 delta 的切换字节成本与 K 线性扩展，比较 sparse XOR / XOR compression / dense compression。
 3. **M2（GPU PoC）**：BF16 TP=1/2、任意 teacher 切换、独立 replica version、原地恢复与故障恢复，做公平性能对比。
-4. **M3（社区集成）**：优先讨论 #8610 等已有方案的复用边界，确定共享 registry/store 与 config/lifecycle 接口，再提交最小 PR。
+4. **M3（社区集成）**：优先讨论 #8610 等已有方案的复用边界，确定共享 registry/store 与 config/lifecycle 接口。上游讨论另行决定。
 5. **Future**：有界热门 pair cache、量化 code+scale delta、分布式缓存 + RDMA、异步 prefetch、cost-aware scheduler。
 
 ### 已确认的设计决策（2026-12-09）
 
 - **Canonical store：anchor-relative 可逆 delta。** 支持大量 teacher 是起始设计约束，而非后续功能。实际 codec 通过真实 checkpoint 与微基准决定，direct pair patch 仅作为对照或有界优化。
-- **独立 patch PoC：不依赖 #8610。** 先将核心 representation、codec、registry、version 校验与任意 teacher 切换做得简单、可独立测试。该阶段不改 trainer、scheduler、teacher lifecycle 或 vLLM 服务。完成正确性和 microbenchmark 后，再评估怎样与社区已有 shared fleet 工作配合。
+- **独立 patch PoC：不依赖 #8610。** 先将核心 representation、codec、registry、version 校验与任意 teacher 切换做得简单、可独立测试。本 fork 将已经独立验证的数据面接入训练时的 teacher scorer 和 vLLM server。每个共享 replica 在请求边界处理切换；#8610 的训练轮次调度和全量 mmap 搬运可作为后续对接点。
 - **阶段顺序：** CPU bit-exact reference → 少量真实同源 checkpoint 的压缩实验 → TP=1/2 GPU PoC → 社区集成。避免把 synthetic sparsity 测试或 CPU timings 宣称为模型或 GPU 性能结果。
 
 ## Implementation progress
 
-- **可执行的数据面。** [WeightSwitcher](../../examples/mopd_static_delta_sync/switcher.py) 管理版本、fence 和独立 full loader，[FileDeltaStore](../../examples/mopd_static_delta_sync/file_store.py) 保存不可变的 rank-local anchor 和每个版本的 patch。[TorchRuntime](../../examples/mopd_static_delta_sync/torch_runtime.py) 在现有张量上按位更新。调度器和在线请求生命周期仍由 serving engine 负责。
-- **Codec 与传输。** CPU 解压、sparse index/value 和可选 [nvCOMP adapter](../../examples/mopd_static_delta_sync/nvcomp_codec.py) 各自计算实际传入设备的字节数。GPU adapter 面向 LZ4、Zstd、ANS，传送独立 native frame，在同一 Torch stream 分块解压，按解码长度缓存配置。真实 GPU 上需要逐个验证。
-- **已验证。** 20 项合成 CPU 测试通过，1 项真实 CUDA/nvCOMP 测试因缺少 GPU 跳过。原 NumPy 基准再次完成 1,200 次切换。临时 safetensors 与两个 CPU rank 跑通同一验证入口。随机初始化的微型 tied GPT-2 在固定 token 序列上，切换后的选定 logprob 与独立全量加载 B 的最大绝对差为 0。
-- **资源交接。** [实验命令和环境要求](../../examples/mopd_static_delta_sync/README.md#reproduce-the-experiments) 覆盖 CPU 可压缩性、TP1 bitwise/logprob、相同主存介质的 full / compressed full / sparse XOR / compressed XOR 对照，以及 TP2 rank-local 校验。下一阶段需要一个已知 base、两份可核实同源的全参 teacher，以及一张 CUDA GPU。TP2 另需第二张 GPU 和按照实际 serving 布局导出的分片。真实 checkpoint、GPU 性能及在线 serving 行为仍待测量。
+- **实际训练调用链。** `main_ppo` 的 [trainer](../../verl/trainer/ppo/v1/trainer_base.py) 初始化 [MultiTeacherModelManager](../../verl/experimental/teacher_loop/teacher_model.py)。on-demand 模式把已配置的 teacher key 映射到同一个 router，共享 replica 数等于 teacher pool GPU 数除以 TP。每个样本继续由 [teacher scorer](../../verl/experimental/teacher_loop/teacher_manager.py) 提供 prompt logprobs。训练 loss 和 student 权重同步沿用原路径。
+- **切换边界。** [SharedTeacherServer.generate](../../verl/workers/rollout/vllm/teacher_server.py) 允许同版本请求并发。新版本等待旧评分完成，暂停接单，经 collective RPC 让[各 TP rank](../../verl/experimental/teacher_weights/vllm.py)恢复权重。所有 rank 返回成功、KV 清理成功并 commit 后才放行新请求。rank 报告局部失败时，对所有 rank 作废当前版本，从独立的 packed full 快照恢复；collective 通信结果不确定或全量恢复失败时，replica 拒绝继续评分，需要重建。
+- **生成可用缓存。** [export_vllm.py](../../examples/mopd_static_delta_sync/export_vllm.py) 让原生 vLLM loader 分别加载 anchor 和每个冻结 checkpoint，再从每个真实 TP rank 导出 packed live tensors。训练时按输入内容标识选择版本，校验引擎版本、设备架构、TP/rank、张量名、shape、dtype 和各版本的 bits。磁盘预算包含每个 teacher 的独立全量快照。
+- **可执行的数据面。** [WeightSwitcher](../../verl/experimental/teacher_weights/switcher.py) 管理版本、fence 和独立 full loader，[FileDeltaStore](../../verl/experimental/teacher_weights/file_store.py) 保存不可变的 rank-local anchor 和每个版本的 patch。[TorchRuntime](../../verl/experimental/teacher_weights/torch_runtime.py) 在现有张量上按位更新。调度器和在线请求生命周期仍由 serving engine 负责。
+- **Codec 与传输。** CPU 解压、sparse index/value 和可选 [nvCOMP adapter](../../verl/experimental/teacher_weights/nvcomp_codec.py) 各自计算实际传入设备的字节数。GPU adapter 面向 LZ4、Zstd、ANS，传送独立 native frame，在同一 Torch stream 分块解压，按解码长度缓存配置。真实 GPU 上需要逐个验证。
+- **已验证。** 52 项 CPU 测试通过。回归覆盖 resident 配置与路由、共享 replica 的实际 manager/client/server 方法、两个模拟 rank、混合并发评分、全量恢复、KV 拒绝和通信异常。Torch 使用 CPU 张量，Ray 远程句柄和 vLLM engine 使用替身。CUDA/nvCOMP 测试因缺少 GPU 跳过。原 NumPy 基准再次完成 1,200 次切换。临时 safetensors 与两个 CPU rank 跑通同一验证入口。随机初始化的微型 tied GPT-2 在固定 token 序列上，切换后的选定 logprob 与独立全量加载 B 的最大绝对差为 0。
+- **资源交接。** [实验命令和环境要求](../../examples/mopd_static_delta_sync/README.md#reproduce-the-experiments) 覆盖 CPU 可压缩性、TP1 bitwise/logprob、相同主存介质的 full / compressed full / sparse XOR / compressed XOR 对照，以及 TP2 rank-local 校验。[训练 recipe 与验收命令](../../examples/on_policy_distillation_trainer/README.md#shared-qwen2-teachers-with-static-delta-weights) 包含离线导出、固定 token 的 resident/full/static_delta 评分对照和单步训练。最少需要一份 base、两份同源 Qwen2 全参 teacher、两个路由 key 的文本数据。单独验证 teacher 评分需要 TP1 一卡或 TP2 两卡；训练再加一张 student 卡。真实模型收益待测量。
 
 ## References
 
@@ -371,4 +373,4 @@ except Exception:
 - [#8610 on-demand teacher fleet — PR and files](https://github.com/verl-project/verl/pull/8610/files)
 - [#6705 Shared Teacher Pool RFC](https://github.com/verl-project/verl/issues/6705)
 
-*讨论稿。独立数据面已通过合成 CPU 验证，真实 teacher、GPU 和上游集成仍待实验与讨论。*
+*Fork 实现已接入 MOPD 评分，真实 teacher 与 GPU 实验待运行。*
