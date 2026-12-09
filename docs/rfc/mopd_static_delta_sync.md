@@ -125,7 +125,7 @@ A→B 是任意一次切换的局部表示，不是系统只能管理两个 teac
 定义每个 teacher 的可逆差分（$\oplus$ 为对实际 serving 权重 bit pattern 的逐位 XOR）：
 
 $$
-D_i = \operatorname{bits}(W_i) \oplus \operatorname{bits}(W_R), \qquad i \in \{1,\ldots,K\}.
+D_i = \mathrm{bits}(W_i) \oplus \mathrm{bits}(W_R), \qquad i \in \{1,\ldots,K\}.
 $$
 
 逐 tensor 处理，固定 layout 中的 XOR 精确可逆。在运行时，GPU 已持有 $W_A$，目标 $W_B$ 满足：
@@ -133,13 +133,13 @@ $$
 $$
 \begin{aligned}
 \widehat{W}_B^{\mathrm{bits}}
- &= \operatorname{bits}(W_A) \oplus D_A \oplus D_B \\
- &= \operatorname{bits}(W_A)
-    \oplus \operatorname{bits}(W_A)
-    \oplus \operatorname{bits}(W_R)
-    \oplus \operatorname{bits}(W_B)
-    \oplus \operatorname{bits}(W_R) \\
- &= \operatorname{bits}(W_B).
+ &= \mathrm{bits}(W_A) \oplus D_A \oplus D_B \\
+ &= \mathrm{bits}(W_A)
+    \oplus \mathrm{bits}(W_A)
+    \oplus \mathrm{bits}(W_R)
+    \oplus \mathrm{bits}(W_B)
+    \oplus \mathrm{bits}(W_R) \\
+ &= \mathrm{bits}(W_B).
 \end{aligned}
 $$
 
