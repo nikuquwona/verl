@@ -1,9 +1,6 @@
-# Static teacher delta sync: standalone reference PoC
+# Static teacher delta sync
 
-This directory is the first independent implementation of the
-[MOPD delta hot-switching RFC](../../docs/rfc/mopd_static_delta_sync.md).
-It is intentionally **CPU-only**: no trainer, serving engine, teacher scheduling,
-or GPU/distributed transport dependencies.
+The [MOPD RFC](../../docs/rfc/mopd_static_delta_sync.md) has a NumPy correctness oracle and a standalone Torch data plane for rank-local weight switching. The [Torch API](#torch-weight-switching) and [experiment commands](#reproduce-the-experiments) cover checkpoint sizing, bitwise verification, fixed-input logprobs, and TP1/TP2 microbenchmarks.
 
 ## Core contract
 
@@ -56,7 +53,7 @@ python3 -m unittest discover -s examples/mopd_static_delta_sync -p 'test_*.py' -
 python3 examples/mopd_static_delta_sync/benchmark.py
 ```
 
-### Verified results (2026-12-09)
+### NumPy oracle results (2026-12-09)
 
 - 10/10 unit tests pass, including raw BF16 bit patterns, FP8 codes/FP32
   scales, codec reversibility, layout/alias rejection, checksum and version
@@ -78,23 +75,92 @@ python3 examples/mopd_static_delta_sync/benchmark.py
 
 Payload bytes exclude manifests/checksums; each row uses two anchor-relative
 deltas per switch, not one direct pair patch. The 50% case deliberately
-demonstrates why the eventual switch planner needs a dense fallback. Timing
+demonstrates when the planner should prefer a full copy. Timing
 fields in the JSON are measurements of this CPU reference, including full-state
 hashes; **they are not GPU or MOPD throughput results**.
 
-## Explicit limitations / next milestones
+## Torch weight switching
 
-- This is a reference implementation and correctness oracle, not a production
-  wire protocol. It retains a full CPU anchor and performs CPU XOR/encoding.
-- It has no vLLM runtime layout handling, device-side apply, distributed
-  all-rank barrier, tiled codec streaming, shared storage or RDMA.
-- A fenced replica recovers using the verified anchor + target patch. The
-  eventual implementation must also be able to reload the original full
-  checkpoint if its patch/anchor is unavailable or invalid. No dense fallback
-  transfer or hot-pair cache is implemented in this reference.
-- Next: measure compressibility on **real, verifiably homologous teacher
-  checkpoints**, compare full/dense-compressed, direct sparse overwrite, and
-  anchor-relative delta payloads. Afterwards, port the minimal apply path to
-  PyTorch GPU, measure full H2D versus delta H2D + decode/apply on TP=1/2,
-  and verify identical serving state/logprobs before touching teacher
-  scheduling or #8610.
+[WeightSwitcher.restore](switcher.py) applies the source and target patches to each live tensor. [TorchRuntime.apply_payload](torch_runtime.py) performs the in-place update on a same-width integer view. [FileDeltaStore](file_store.py) publishes an immutable anchor and one patch set per version. Teacher names may repeat across different content digests.
+
+For example, given packed, named rank-local Torch tensor mappings `anchor`, `teacher_a`, `teacher_b`, and `live_a` already holding A, the executable sequence is
+
+```python
+from switcher import WeightSwitcher
+from torch_runtime import TorchRuntime
+
+layout = "my-model/bf16/tp1/rank0/packing-v1"
+store = TorchRuntime(anchor, layout_id=layout).create_store("rank0-store")  # new directory
+a = TorchRuntime(teacher_a, layout_id=layout).register_teacher(store, "A")
+b = TorchRuntime(teacher_b, layout_id=layout).register_teacher(store, "B")
+switcher = WeightSwitcher(store, TorchRuntime(live_a, layout_id=layout))
+switcher.adopt_loaded(a)
+plan = switcher.prepare(b, expected_source=a, mode="delta")
+switcher.restore(plan)
+switcher.commit(plan)
+```
+
+Use the same packing, dtype, names, tensor order within each buffer, and TP rank for the whole group. Include persistent code and scale tensors. Packed integer/float tensors of 1, 2, 4 or 8 bytes per element are supported. The runtime rejects overlapping and noncontiguous storage. For an eager module, use canonical named parameters and persistent buffers once; the tied embedding and output head then continue pointing to the same storage. [Working model example](verify_logprobs.py)
+
+One writer publishes versions offline. Each serving rank serializes its own switches. The caller drains inference work and joins other CUDA streams before restore, then invalidates old KV and confirms all ranks before publishing. A failed restore clears `active`; call `abort()` on peers, prepare the target in `full` mode, restore, verify, and only then commit. Supply `full_loader(version, name)` returning the independent checkpoint's CPU array in the store's raw word dtype for recovery from unavailable patches. Native GPU codecs require that loader for full recovery. [Runnable recovery test](test_switcher.py)
+
+In `auto` mode, two patches whose estimated H2D bytes meet or exceed one full copy select the full path. Debug verification hashes every live tensor before/after delta restore. With `verify=False` the caller owns exclusive mutation and version fencing.
+
+## Reproduce the experiments
+
+Run the commands below from `examples/mopd_static_delta_sync`. Use Python 3.12, NumPy, PyTorch and safetensors. Install `zstandard` for CPU Zstd, `transformers` for the eager logprob check. The GPU experiments need a CUDA build of PyTorch. For native compression, install the NVIDIA Python wheel matching that CUDA major (for example `nvidia-nvcomp-cu12` or `nvidia-nvcomp-cu13`); use nvCOMP 5.3+ with `Codec.decompression_config` and use the same version to produce and consume native frames. The adapter binds a codec to one CUDA stream. It parses the header on first decode for each distinct output size, then passes the cached config into subsequent decodes. [NVIDIA API](https://docs.nvidia.com/cuda/nvcomp/py_api.html) · [NVIDIA release notes](https://docs.nvidia.com/cuda/nvcomp/release_notes.html)
+
+### CPU sizes and correctness
+
+The inputs are an anchor and two independently fine-tuned descendants. Record their source revisions and common base alongside the output. Each path can be one local safetensors file or a directory containing shards. For the eager check, supply complete local Transformers directories, including compatible configs, and fixed token IDs valid for all teachers. For packed serving layouts, supply exports from that engine. Include all permanent weight buffers.
+
+```bash
+inputs=(--anchor /models/base --a /models/teacher-a --b /models/teacher-b)
+python measure.py sizes "${inputs[@]}" --cpu-codec zstd1 > sizes.json
+python measure.py verify "${inputs[@]}" --device cpu
+python verify_logprobs.py "${inputs[@]}" --device cpu --tokens 1 2 3 4
+```
+
+`sizes` reports per-tensor and rank totals for changed words/bits, direct pair and anchor-relative payloads, dense compression and sparse indices plus values. `A_to_B` includes both anchor-relative streams. `zlib1` is the dependency-free default CPU compressor. Raw CPU compressed sizes and GPU-framed transfer sizes have separate measurements. `verify` restores B, A and a full B from disk-backed metadata and checks exact bytes and live addresses after each restore. The separate eager script checks selected next-token logprobs against an independently loaded B with identical input, eval mode, eager attention and KV disabled.
+
+### GPU and TP experiments
+
+```bash
+python measure.py verify "${inputs[@]}" --device cuda
+python verify_logprobs.py "${inputs[@]}" --device cuda --tokens 1 2 3 4
+bench=(bench "${inputs[@]}" --device cuda --warmup 3 --repeats 10 --seed 17)
+python measure.py "${bench[@]}" --mode full > full.json
+python measure.py "${bench[@]}" --mode sparse-xor > sparse.json
+for codec in lz4 zstd ans; do
+  python measure.py verify "${inputs[@]}" --device cuda --codec "$codec"
+  for mode in compressed-full compressed-xor; do
+    python measure.py "${bench[@]}" --mode "$mode" --codec "$codec" > "$mode-$codec.json"
+  done
+done
+```
+
+All four modes read from resident pageable host memory. Full copies write directly into live storage. Compressed methods send native frames, decompress on the current Torch stream into at most 4 MiB of output per frame, then copy or XOR into the destination. Four-byte container lengths stay on the host. CPU zlib/zstd patches in the disk store instead transfer the expanded words. Sparse apply counts the actual host index width and values. `payload_bytes` reports the prepared streams separately; `h2d_bytes` counts bytes submitted by the copy calls. PCIe protocol overhead and hidden driver staging require hardware profiling.
+
+`wall_ms` includes host staging, patch integrity checks on encoded paths, device work and final stream synchronization. Encoding, source reset, full-state digest checks and barriers fall outside that interval. A separate profiled iteration supplies CUDA-event intervals for transfer, decode and apply. The CPU wall clock is used for CPU smoke runs. `max_rank_p50_ms` and `max_rank_p95_ms` summarize per-iteration slowest-rank times. `torch_peak_temp_bytes` measures incremental Torch allocations above live weights; profile a separate run with Nsight Systems CUDA memory tracing for the external nvCOMP workspace, CUDA context and allocator reserves. Keep GPU, dtype, inputs, host medium and warmups fixed across modes.
+
+For TP2, give each process the export produced by the matching serving rank. Ordinary Hugging Face checkpoint file shards partition the storage files and do not specify tensor-parallel layout. Use a free loopback port on a single host. The verification harness exchanges readiness through the torchrun rendezvous store before committing each target. It executes no serving requests.
+
+```bash
+tp=(--anchor '/exports/base/rank-{rank}' --a '/exports/A/rank-{rank}' --b '/exports/B/rank-{rank}')
+launch=(torchrun --nnodes=1 --nproc-per-node=2 --master-addr=127.0.0.1 --master-port=29500)
+"${launch[@]}" measure.py verify "${tp[@]}" --device cuda --codec lz4
+"${launch[@]}" measure.py bench "${tp[@]}" --device cuda --mode compressed-xor --codec lz4
+```
+
+For the other TP2 baselines use the same launcher, inputs and four-mode matrix above. Each rank must see its assigned GPU and the same teacher selection. A stock HF config is sufficient for TP1 eager testing. Quantized custom modules, serving-specific packing, graph capture, concurrent requests and KV lifecycle require a separate engine-level experiment.
+
+### Smallest useful resource handoff
+
+- CPU size study: local read access to one common base plus two full-weight descendants, matching dtype and layouts. One rank can run on CPU immediately. The helpers keep three input states resident or file-mapped and create per-tensor temporary arrays. Budget additional space for a full host snapshot and scratch for the largest tensor.
+- TP1: one NVIDIA CUDA GPU with room for a live model, largest transfer/decode scratch and library workspace. For a roughly 0.5B BF16 pilot, 1 × 16 GiB GPU, 16–32 GiB host RAM and about 10 GiB free local disk are starting budgets. These are estimates. Dense sparse-index expansion, vocabulary size, context, and installed libraries affect peak memory.
+- TP2: two GPUs on the same host and corresponding rank-local exports of all three models. Preserve a canonical tensor-name map, packing/TP metadata, source revisions, library versions and GPU model with the experiment results.
+- Human review: inspect the changes and rerun the relevant commands in the intended environment before any upstream submission.
+
+### Validation record
+
+The standalone suite ran with Torch 2.7.1+cpu. Twenty tests passed and the real CUDA/nvCOMP round trip skipped. The older synthetic scaling benchmark also reverified 1,200 switches. Temporary BF16/code/scale safetensors exercised the file loaders, size and switch commands, including two CPU torchrun processes and ten measured iterations per rank for full and sparse copy. A locally initialized one-layer tied GPT-2 (hidden size 8) produced identical selected CPU logprobs after A→B and a separate full B load. Real teacher compressibility, CUDA timings, native codec execution and production serving logprobs await experiment resources.

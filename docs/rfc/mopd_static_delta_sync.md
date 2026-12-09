@@ -1,6 +1,6 @@
 # RFC（讨论稿 v0.4）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
-**状态：** Design confirmed / 独立 CPU reference 已验证；真实 teacher/GPU benchmark 未完成
+**状态：** 独立 Torch 数据面与 TP1/TP2 实验入口已实现，合成 CPU 验证通过。下一阶段需要真实 teacher 和 GPU。
 **目标仓库：** verl-project/verl
 **基线：** upstream main @ `16b9826e7b43bb1fad86ab958ff0d1ee1c387ee1`（2026-12-09）
 
@@ -285,7 +285,7 @@ except Exception:
     recover_full(target)  # restore and verify all ranks before any resume
 ```
 
-此处是待 review 伪代码，尚不表示实现完成。实际接口应保证 source / target 版本、layout/anchor identity 与 checksum 一致；未就绪的 replica 不发布新版本。
+这里描述 serving 控制面的调用顺序。下方 Implementation progress 链接到已提交的 rank-local 数据面。控制面需要保证 source / target 版本、layout/anchor identity 与 checksum 一致；未就绪的 replica 不发布新版本。
 
 ## 5. Integration with existing VERL work
 
@@ -349,7 +349,10 @@ except Exception:
 
 ## Implementation progress
 
-- [Standalone CPU reference PoC](../../examples/mopd_static_delta_sync/README.md)：以一个 anchor 和每版本可逆 XOR delta 为核心，10 项正确性测试通过，40 个 synthetic teacher 的多 replica 切换与 1,200 次 scaling benchmark 通过。尚无真实 checkpoint 或 GPU 性能数据。
+- **可执行的数据面。** [WeightSwitcher](../../examples/mopd_static_delta_sync/switcher.py) 管理版本、fence 和独立 full loader，[FileDeltaStore](../../examples/mopd_static_delta_sync/file_store.py) 保存不可变的 rank-local anchor 和每个版本的 patch。[TorchRuntime](../../examples/mopd_static_delta_sync/torch_runtime.py) 在现有张量上按位更新。调度器和在线请求生命周期仍由 serving engine 负责。
+- **Codec 与传输。** CPU 解压、sparse index/value 和可选 [nvCOMP adapter](../../examples/mopd_static_delta_sync/nvcomp_codec.py) 各自计算实际传入设备的字节数。GPU adapter 面向 LZ4、Zstd、ANS，传送独立 native frame，在同一 Torch stream 分块解压，按解码长度缓存配置。真实 GPU 上需要逐个验证。
+- **已验证。** 20 项合成 CPU 测试通过，1 项真实 CUDA/nvCOMP 测试因缺少 GPU 跳过。原 NumPy 基准再次完成 1,200 次切换。临时 safetensors 与两个 CPU rank 跑通同一验证入口。随机初始化的微型 tied GPT-2 在固定 token 序列上，切换后的选定 logprob 与独立全量加载 B 的最大绝对差为 0。
+- **资源交接。** [实验命令和环境要求](../../examples/mopd_static_delta_sync/README.md#reproduce-the-experiments) 覆盖 CPU 可压缩性、TP1 bitwise/logprob、相同主存介质的 full / compressed full / sparse XOR / compressed XOR 对照，以及 TP2 rank-local 校验。下一阶段需要一个已知 base、两份可核实同源的全参 teacher，以及一张 CUDA GPU。TP2 另需第二张 GPU 和按照实际 serving 布局导出的分片。真实 checkpoint、GPU 性能及在线 serving 行为仍待测量。
 
 ## References
 
@@ -368,4 +371,4 @@ except Exception:
 - [#8610 on-demand teacher fleet — PR and files](https://github.com/verl-project/verl/pull/8610/files)
 - [#6705 Shared Teacher Pool RFC](https://github.com/verl-project/verl/issues/6705)
 
-*讨论稿，独立 CPU reference 已验证；不表示上游已接受 RFC，也不表示真实模型或 GPU 性能已验证。*
+*讨论稿。独立数据面已通过合成 CPU 验证，真实 teacher、GPU 和上游集成仍待实验与讨论。*
