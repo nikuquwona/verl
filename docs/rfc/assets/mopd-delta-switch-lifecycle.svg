@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="780" viewBox="0 0 1240 780" role="img" aria-labelledby="title desc">
+<title id="title">Teacher weight switch lifecycle</title><desc id="desc">A scheduler drains the active teacher and validates the target. A planner selects anchor-relative deltas, a bounded direct-pair cache hit, or a dense load. Restore all ranks and invalidate old caches before committing the new teacher version. On failure the replica remains unavailable until recovery.</desc>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4 L0 8 Z" fill="#486581"/></marker><marker id="arrow-red" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4 L0 8 Z" fill="#b42318"/></marker></defs>
+<rect x="0" y="0" width="1240" height="780" rx="18" fill="#ffffff"/>
+<text x="30" y="42" font-family="Inter, Arial, sans-serif" font-size="29" fill="#172b4d" font-weight="700" text-anchor="start">Teacher weight-switch lifecycle</text>
+<text x="30" y="70" font-family="Inter, Arial, sans-serif" font-size="17" fill="#486581" font-weight="400" text-anchor="start">Control plane selects a teacher; the data plane selects the cheapest correct restore path.</text>
+<text x="30" y="110" font-family="Inter, Arial, sans-serif" font-size="16" fill="#1d4ed8" font-weight="700" text-anchor="start">CONTROL PLANE</text>
+<rect x="30" y="126" width="270" height="92" rx="10" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="46" y="157" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="start">1. Select target B</text>
+<text x="46" y="181" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="start">scheduler chooses replica</text>
+<rect x="345" y="126" width="270" height="92" rx="10" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="361" y="157" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="start">2. Drain teacher A</text>
+<text x="361" y="181" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="start">stop new requests; finish in-flight</text>
+<rect x="660" y="126" width="550" height="92" rx="10" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="676" y="157" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="start">3. Validate source &amp; layout</text>
+<text x="676" y="181" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="start">active version, anchor identity, rank/layout compatibility</text>
+<path d="M300 172 H345" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M615 172 H660" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="30" y="263" font-family="Inter, Arial, sans-serif" font-size="16" fill="#6d28d9" font-weight="700" text-anchor="start">DATA PLANE</text>
+<path d="M935 218 V244 H211 V280" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M619 244 V280" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M935 244 H1027 V280" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="280" width="362" height="117" rx="12" fill="#f3edff" stroke="#6d28d9" stroke-width="1.4"/>
+<text x="46" y="311" font-family="Inter, Arial, sans-serif" font-size="20" fill="#6d28d9" font-weight="700" text-anchor="start">4a. Anchor deltas (default)</text>
+<text x="46" y="342" font-family="Inter, Arial, sans-serif" font-size="16" fill="#172b4d" font-weight="400" text-anchor="start">read D_A and D_B</text>
+<text x="46" y="369" font-family="Inter, Arial, sans-serif" font-size="16" fill="#486581" font-weight="400" text-anchor="start">XOR to restore target B</text>
+<rect x="438" y="280" width="362" height="117" rx="12" fill="#f3edff" stroke="#6d28d9" stroke-width="1.4"/>
+<text x="454" y="311" font-family="Inter, Arial, sans-serif" font-size="20" fill="#6d28d9" font-weight="700" text-anchor="start">4b. Direct pair cache</text>
+<text x="454" y="342" font-family="Inter, Arial, sans-serif" font-size="16" fill="#172b4d" font-weight="400" text-anchor="start">optional, bounded hot-pair cache</text>
+<text x="454" y="369" font-family="Inter, Arial, sans-serif" font-size="16" fill="#486581" font-weight="400" text-anchor="start">apply one valid A→B patch</text>
+<rect x="846" y="280" width="364" height="117" rx="12" fill="#fff6df" stroke="#9a5a05" stroke-width="1.4"/>
+<text x="862" y="311" font-family="Inter, Arial, sans-serif" font-size="20" fill="#9a5a05" font-weight="700" text-anchor="start">4c. Dense fallback</text>
+<text x="862" y="342" font-family="Inter, Arial, sans-serif" font-size="16" fill="#172b4d" font-weight="400" text-anchor="start">cold / incompatible / no benefit</text>
+<text x="862" y="369" font-family="Inter, Arial, sans-serif" font-size="16" fill="#486581" font-weight="400" text-anchor="start">load full B or recreate engine</text>
+<path d="M211 397 V423 H619 V447" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M619 397 V423" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1028 397 V423 H619" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="383" y="447" width="472" height="86" rx="12" fill="#e9fbf3" stroke="#047857" stroke-width="1.4"/>
+<text x="619" y="479" font-family="Inter, Arial, sans-serif" font-size="21" fill="#047857" font-weight="700" text-anchor="middle">5. Restore &amp; verify all ranks</text>
+<text x="619" y="507" font-family="Inter, Arial, sans-serif" font-size="16" fill="#486581" font-weight="400" text-anchor="middle">No mixed A/B state may serve requests</text>
+<rect x="908" y="447" width="302" height="86" rx="12" fill="#fff0ef" stroke="#b42318" stroke-width="1.4"/>
+<text x="925" y="478" font-family="Inter, Arial, sans-serif" font-size="19" fill="#b42318" font-weight="700" text-anchor="start">Failure: fence replica</text>
+<text x="925" y="506" font-family="Inter, Arial, sans-serif" font-size="14" fill="#b42318" font-weight="400" text-anchor="start">Full restore / rebuild before serving</text>
+<path d="M855 490 H908" fill="none" stroke="#b42318" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-red)" stroke-dasharray="6 5"/>
+<path d="M619 533 V564" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="383" y="564" width="472" height="63" rx="12" fill="#e9fbf3" stroke="#047857" stroke-width="1.4"/>
+<text x="619" y="602" font-family="Inter, Arial, sans-serif" font-size="19" fill="#047857" font-weight="700" text-anchor="middle">6. Invalidate old prefix / KV cache</text>
+<path d="M619 627 V658" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="383" y="658" width="472" height="63" rx="12" fill="#047857" stroke="#047857" stroke-width="1.4"/>
+<text x="619" y="696" font-family="Inter, Arial, sans-serif" font-size="19" fill="white" font-weight="700" text-anchor="middle">7. Commit version B &amp; resume scoring</text>
+<text x="30" y="750" font-family="Inter, Arial, sans-serif" font-size="16" fill="#486581" font-weight="400" text-anchor="start">Invariants: exclusive scoring during patch · all-rank commit · fail-closed recovery · same-teacher request bypasses swap</text>
+</svg>

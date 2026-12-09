@@ -1,4 +1,4 @@
-# RFC（讨论稿 v0.2）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
+# RFC（讨论稿 v0.3）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
 **状态：** Design proposal / 尚未实施与性能验证
 **目标仓库：** verl-project/verl
@@ -10,7 +10,7 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
 
 当前 VERL 的 MOPD 将 GPU pool 按 teacher 划分，每个 teacher 持有独立的推理实例。这在 teacher 数量大、各领域流量不均匀时，会造成 GPU 利用率与显存开销问题。
 
-已有 teacher offload / shared-serving 方案尝试复用 GPU，但仍需在切换时加载整份目标权重。对 BF16 的 N 参数模型，即每次切换搬运约 2N bytes。即使权重已预加载到 CPU 内存、无需读盘，H2D/跨节点通信仍可能成为瓶颈。
+已有 teacher offload / shared-serving 方案尝试复用 GPU，但仍需在切换时加载整份目标权重。对 BF16 的 $N$ 参数模型，每次全量切换搬运约 $2N$ bytes。即使权重已预加载到 CPU 内存、无需读盘，H2D/跨节点通信仍可能成为瓶颈。
 
 **本 RFC 的关注点是降低 teacher 切换搬运的字节数，而不是再做一种 teacher offload 或 scheduler。**
 
@@ -34,7 +34,18 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
 | Optimizer | 可能要 snapshot / dirty tracking | 无需改 optimizer 或 trainer |
 | Reuse | 每个 delta 通常只消费于某一版本切换 | 重复 A→B→A，可重复使用同一 patch |
 
-设有 K 个同源、兼容的 teacher（T₁…Tₖ），以共同 base checkpoint 或固定 reference teacher R 为 anchor。每个 teacher 只计算一份相对 anchor 的可逆 delta，不为每种有向切换单独存储。
+设有 $K$ 个同源、兼容的 teacher（$T_1,\ldots,T_K$），以共同 base checkpoint 或固定 reference teacher $R$ 为 anchor。每个 teacher 只计算一份相对 anchor 的可逆 delta，不为每种有向切换单独存储。
+
+先回顾一次 A→B 切换的直观模型（这里的 pair patch 是逻辑上的差分，可由 anchor delta 组合得到）：
+
+```text
+        离线 / 初始化阶段                 在线切换阶段
+Teacher A ─┐                               GPU: A
+           ├─ 相同 serving layout ─→ Patch(A→B) ─→ 恢复 B
+Teacher B ─┘          预计算并缓存           只传 patch
+```
+
+扩展到多个 teacher / replica，共享不可变 delta storage：
 
 ```text
                      Offline / initialization
@@ -49,6 +60,10 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
                     each requests only needed deltas
 ```
 
+![Figure 1: Scalable teacher hot-switching](assets/mopd-delta-architecture.svg)
+
+*Figure 1. 离线只为每个 teacher 生成一份相对 anchor 的 delta，各 replica 根据自己的 active teacher 版本拉取对应的 rank-local shard。*
+
 A→B 是任意一次切换的局部表示，不是系统只能管理两个 teacher。该设计不依赖全局固定切换序列，也不为每个 replica 复制全部 teacher 缓存。
 
 **核心不变量：** 对允许的 dtype/layout/model state，应用 patch 后的目标权重应与同一环境下正常全量加载 B 的权重逐 bit 一致。因此不引入额外的量化或数值近似，也不改 OPD loss、数据路由或教师选择语义。
@@ -62,7 +77,7 @@ A→B 是任意一次切换的局部表示，不是系统只能管理两个 teac
 - 同一 base 的全参数微调 teacher，冻结版本。
 - 单机、vLLM、BF16、同架构和 tokenizer，固定 TP 拓扑及相同运行时权重布局。先 TP=1，再 TP=2。
 - 支持任意数量 K 的兼容 teacher，由一个或多个 shared replicas 分担评分；每个 replica 保持独立 active teacher / version，可在任意 teacher 之间原地切换。
-- 核心架构限制 O(K) 个 anchor-relative delta，加一个共享 anchor；不存储 O(K²) 全部 pairwise patches。首版缓存于本机共享 CPU/mmap，不要求所有 teacher 数据同时驻留内存。
+- 核心架构限制 $O(K)$ 个 anchor-relative delta，加一个共享 anchor；不存储 $O(K^2)$ 全部 pairwise patches。首版缓存于本机共享 CPU/mmap，不要求所有 teacher 数据同时驻留内存。
 - 首次加载及同一兼容组内不适合 delta 的切换保留正常 dense load；不同兼容组由匹配的 replica/pool 服务，必要时重建 engine，不假设架构不同的 teacher 可原地 full overwrite。
 - 最初验证不依赖尚未合并的 shared-teacher PR；manager 集成待社区确定复用路径。
 
@@ -99,17 +114,34 @@ A→B 是任意一次切换的局部表示，不是系统只能管理两个 teac
  Resume teacher scoring
 ```
 
+![Figure 2: Teacher weight-switch lifecycle](assets/mopd-delta-switch-lifecycle.svg)
+
+*Figure 2. 控制面选择 teacher；数据面可选择 anchor delta、热门 pair cache 或 dense fallback。只有所有 rank 完成恢复并清理旧缓存后，才发布目标 teacher 版本。*
+
 ### 4.1 Offline patch preparation
 
 将 teacher 按架构、dtype、运行时权重布局、TP topology 等兼容条件分组。每组选择一个固定 anchor R（优先可信的共同 base checkpoint，也可选组内 teacher）。对每个 teacher Tᵢ 和 TP rank，使用与正常 serving 加载相同的加载及布局转换，得到实际 rank-local 权重表示。
 
-定义每个 teacher 的可逆差分：
+定义每个 teacher 的可逆差分（$\oplus$ 为对实际 serving 权重 bit pattern 的逐位 XOR）：
 
-`Dᵢ = bits(Wᵢ) XOR bits(W_R)`
+$$
+D_i = \operatorname{bits}(W_i) \oplus \operatorname{bits}(W_R), \qquad i \in \{1,\ldots,K\}.
+$$
 
-逐 tensor 处理，固定 layout 中的 XOR 精确可逆。在运行时，GPU 已持有 W_A，目标 W_B 满足：
+逐 tensor 处理，固定 layout 中的 XOR 精确可逆。在运行时，GPU 已持有 $W_A$，目标 $W_B$ 满足：
 
-`bits(W_B) = bits(W_A) XOR D_A XOR D_B`
+$$
+\begin{aligned}
+\widehat{W}_B^{\mathrm{bits}}
+ &= \operatorname{bits}(W_A) \oplus D_A \oplus D_B \\
+ &= \operatorname{bits}(W_A)
+    \oplus \operatorname{bits}(W_A)
+    \oplus \operatorname{bits}(W_R)
+    \oplus \operatorname{bits}(W_B)
+    \oplus \operatorname{bits}(W_R) \\
+ &= \operatorname{bits}(W_B).
+\end{aligned}
+$$
 
 不需要先把完整 anchor 载入 GPU。可以先合并两个 delta 再 apply，也可以依次 apply，但必须在完整成功后才允许推理请求进入。
 
@@ -118,11 +150,26 @@ A→B 是任意一次切换的局部表示，不是系统只能管理两个 teac
 - **Dense copy**：完整目标 tensor，作为同介质、同布局 baseline 与 fallback。
 - **Sparse XOR（可逆、lossless）**：非零 XOR word 的 index + 原始 XOR bits，支持 anchor composition；BF16 可用 16-bit word，以 uint16 bit pattern 表示。
 - **Compressed XOR stream（可逆、lossless）**：对 XOR stream 评估按块与通用无损压缩格式。可在 GPU 解码，具体 codec 由真实 checkpoint 的压缩率与 apply latency 决定。
-- **Direct sparse overwrite（lossless）**：对 A→B 存变化位置及 B 的绝对值，用作单次切换的对照或热门 pair 加速缓存；它本身不可逆，不作为 O(K) canonical store 的唯一形式。
+- **Direct sparse overwrite（lossless）**：对 A→B 存变化位置及 B 的绝对值，用作单次切换的对照或热门 pair 加速缓存；它本身不可逆，不作为 $O(K)$ canonical store 的唯一形式。
 
 不采用低精度数值减法再加回。数值 rounding 会使重复切换可能产生漂移。
 
-无压缩 int32 index + BF16 word 的单份 sparse payload 约为 3ρ 倍完整 tensor（忽略 meta）。ρ ≥ 1/3 时 dense bytes 更少。基于 anchor 的一次切换常需要两份编码 delta，因而不能只比较单份的压缩率。实际 fallback 选择需要计入两份读取、解码、scatter、staging 和 GPU 内存带宽，由 benchmark 驱动。
+令 $\rho$ 为 BF16 tensor 中非零 XOR word 所占比例，$N$ 为 tensor 元素数。无压缩 int32 index + 2-byte XOR word 的 sparse payload（忽略 metadata）与 dense payload 的比值为：
+
+$$
+\frac{B_{\mathrm{sparse}}}{B_{\mathrm{dense}}}
+= \frac{(4+2)\rho N}{2N}
+= 3\rho.
+$$
+
+单份 delta 在 $\rho \ge \frac{1}{3}$ 时已无字节数优势。设 $\mathcal{E}$ 为实际的无损编码，anchor 方案的一次切换需要的 payload 约为：
+
+$$
+B_{A\rightarrow B}
+\approx |\mathcal{E}(D_A)| + |\mathcal{E}(D_B)|,
+$$
+
+其中 $|\cdot|$ 表示编码后的字节数（不计协议元数据与缓存命中）。不能用单份 delta 的压缩率直接推断 switch speedup。实际 fallback 选择还需要计入两份读取、解码、scatter、staging 与 GPU memory bandwidth，由 benchmark 驱动。
 
 ### 4.2 Layout and precision
 
@@ -137,7 +184,7 @@ patch metadata 至少包含：
 
 处理或显式拒绝 tied weights、overlapping storage、非标准 buffer 等情况。布局不完全兼容时走重新全量加载，不能盲目按 offset 覆盖。验证对象是 live model state（weights 与必要 buffers），不仅是传输消息 checksum。
 
-**关于量化：** 第一版只做 BF16。未来量化版本应先得到完整的 serving code + scale 表示，再对其做 delta；不能假定 BF16 未变化意味着 FP8/FP4 code 或 scale 未变化。量化本身的精度损失与 delta 所增加的损失应分别定义。
+**关于量化：** 第一版只做 BF16。未来量化版本应先得到完整的 serving code + scale 表示，再对其做 delta；不能假定 BF16 未变化意味着 FP8/FP4 code 或 scale 未变化。量化本身的精度损失与 delta 所增加的损失应分别定义。VERL Hybrid Worker 已有 trainer-side quantizer，但其导出的 checkpoint layout 与 inference runtime packed layout 仍不同；详见独立的[源码分析](hybrid_quantized_delta_analysis.md)。静态 MOPD 可以在初始化阶段一次性生成精确的 rank-local serving representation，而不必改变动态 RL export 热路径。
 
 ### 4.3 Online switching protocol
 
@@ -153,14 +200,21 @@ patch metadata 至少包含：
 
 多 teacher 才是目标使用场景，因此从第一版 registry / store contract 就避免 quadratic pair explosion。
 
-| Storage scheme | K 个 teacher 的 canonical cache | 单次 A→B | 适用场景 |
+| Storage scheme | $K$ 个 teacher 的 canonical cache | 单次 A→B | 适用场景 |
 |---|---|---|---|
 | Full checkpoints | K 份 full weights | 1 份 full weights | baseline / fallback |
-| All pairwise patches | K(K−1) 份有向 patch（可逆也有 K(K−1)/2 pair） | 1 份 patch | 仅小规模 oracle 对照，不作为架构 |
-| **Shared anchor + reversible deltas** | 1 份 anchor + K 份 delta（O(K)） | 最多 2 份 delta | 默认架构 |
-| Anchor + bounded direct-pair cache | O(K) + 固定字节预算 | 热门 pair 1 份 patch | 后续优化 |
+| All pairwise patches | $K(K-1)$ 份有向 patch（可逆也有 $K(K-1)/2$ pair） | 1 份 patch | 仅小规模 oracle 对照，不作为架构 |
+| **Shared anchor + reversible deltas** | 1 份 anchor + $K$ 份 delta（$O(K)$） | 最多 2 份 delta | 默认架构 |
+| Anchor + bounded direct-pair cache | $O(K)$ + 固定字节预算 | 热门 pair 1 份 patch | 后续优化 |
 
-例如 40 个 teacher 的有向 all-pair 方案可能需要 1,560 份 patch，而 anchor-relative 仅需最多 40 份。O(K) 是 delta 数量的复杂度；若差异不可压缩，实际字节数仍可能接近 K 份完整模型。不能以此替代真实容量测量。
+例如 $K=40$ 个 teacher 的有向 all-pair 方案可能需要 $40\times39=1560$ 份 patch，而 anchor-relative 仅需最多 $40$ 份。忽略 metadata 与有界热门 pair cache，canonical store 的实际字节数为：
+
+$$
+B_{\mathrm{store}}
+= B_R + \sum_{i=1}^{K}|\mathcal{E}(D_i)|,
+$$
+
+其中 $B_R$ 是共享 anchor 大小。$O(K)$ 是 delta 数量的复杂度；若差异不可压缩，实际字节数仍可能接近 $K$ 份完整模型。不能以此替代真实容量测量。
 
 DeltaStore 以 `(compatibility_group, anchor_version, teacher_version, rank, layout)` 寻址，共享缓存同一份 immutable patch，而非每 replica 复制一套 teacher 数据。第一版为 node-local CPU/mmap；长期设计允许按 rank shard 分布式存放、在本地有界缓存热门数据，并预取下一个 teacher 的 shard。新增或更新 teacher 时只生成该 teacher 的 anchor-relative delta，旧版本因 manifest 变更失效，不重新计算所有 pair。
 

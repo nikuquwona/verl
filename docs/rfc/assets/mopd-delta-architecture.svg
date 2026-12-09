@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="640" viewBox="0 0 1240 640" role="img" aria-labelledby="title desc">
+<title id="title">Scalable static teacher delta architecture</title><desc id="desc">Offline compatible teacher checkpoints are exported in the same serving layout and encoded relative to a reference anchor. A shared immutable store provides only the two teacher deltas needed by each independently switching replica.</desc>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4 L0 8 Z" fill="#486581"/></marker><marker id="arrow-red" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4 L0 8 Z" fill="#b42318"/></marker></defs>
+<rect x="0" y="0" width="1240" height="640" rx="18" fill="#ffffff"/>
+<text x="30" y="42" font-family="Inter, Arial, sans-serif" font-size="29" fill="#172b4d" font-weight="700" text-anchor="start">Scalable teacher hot-switching</text>
+<text x="30" y="70" font-family="Inter, Arial, sans-serif" font-size="17" fill="#486581" font-weight="400" text-anchor="start">Static checkpoints · shared storage · independently versioned replicas</text>
+<rect x="24" y="98" width="360" height="465" rx="16" fill="#f6f8fb" stroke="#cbd5e1" stroke-width="1.4"/>
+<text x="42" y="128" font-family="Inter, Arial, sans-serif" font-size="16" fill="#1d4ed8" font-weight="700" text-anchor="start">01   OFFLINE PREPARATION</text>
+<rect x="410" y="98" width="375" height="465" rx="16" fill="#f6f8fb" stroke="#cbd5e1" stroke-width="1.4"/>
+<text x="428" y="128" font-family="Inter, Arial, sans-serif" font-size="16" fill="#6d28d9" font-weight="700" text-anchor="start">02   SHARED DELTA STORE</text>
+<rect x="811" y="98" width="405" height="465" rx="16" fill="#f6f8fb" stroke="#cbd5e1" stroke-width="1.4"/>
+<text x="829" y="128" font-family="Inter, Arial, sans-serif" font-size="16" fill="#047857" font-weight="700" text-anchor="start">03   ONLINE TEACHER FLEET</text>
+<rect x="48" y="146" width="144" height="85" rx="10" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="64" y="177" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="start">Anchor R</text>
+<text x="64" y="201" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="start">shared base</text>
+<rect x="214" y="146" width="146" height="85" rx="10" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="230" y="177" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="start">Teachers</text>
+<text x="230" y="201" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="start">T₁ … Tₖ</text>
+<path d="M120 231 V254 H204 V274" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M287 231 V254 H204" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="48" y="274" width="312" height="104" rx="12" fill="white" stroke="#1d4ed8" stroke-width="1.4"/>
+<text x="204" y="306" font-family="Inter, Arial, sans-serif" font-size="20" fill="#1d4ed8" font-weight="700" text-anchor="middle">Serving-layout export</text>
+<text x="204" y="333" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="middle">identical dtype, TP and tensor layout</text>
+<text x="204" y="353" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="middle">for anchor and every teacher rank</text>
+<path d="M204 378 V405" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="48" y="405" width="312" height="105" rx="12" fill="#f3edff" stroke="#6d28d9" stroke-width="1.4"/>
+<text x="204" y="439" font-family="Inter, Arial, sans-serif" font-size="20" fill="#6d28d9" font-weight="700" text-anchor="middle">Encode reversible deltas</text>
+<text x="204" y="467" font-family="Inter, Arial, sans-serif" font-size="18" fill="#172b4d" font-weight="500" text-anchor="middle">Dᵢ = bits(Wᵢ) XOR bits(Wᵣ)</text>
+<text x="204" y="491" font-family="Inter, Arial, sans-serif" font-size="15" fill="#486581" font-weight="400" text-anchor="middle">Offline, once per teacher version</text>
+<rect x="435" y="146" width="325" height="365" rx="14" fill="white" stroke="#6d28d9" stroke-width="1.6"/>
+<text x="452" y="176" font-family="Inter, Arial, sans-serif" font-size="20" fill="#6d28d9" font-weight="700" text-anchor="start">Immutable shards per layout</text>
+<rect x="452" y="194" width="290" height="52" rx="8" fill="#eaf1ff" stroke="#bfd1ff" stroke-width="1.4"/>
+<text x="467" y="216" font-family="Inter, Arial, sans-serif" font-size="18" fill="#1d4ed8" font-weight="700" text-anchor="start">Anchor R</text>
+<text x="467" y="235" font-family="Inter, Arial, sans-serif" font-size="13" fill="#486581" font-weight="400" text-anchor="start">one reference per compatible group</text>
+<rect x="452" y="258" width="290" height="40" rx="8" fill="#f3edff" stroke="#d7c5ff" stroke-width="1.4"/>
+<text x="467" y="284" font-family="Inter, Arial, sans-serif" font-size="17" fill="#6d28d9" font-weight="600" text-anchor="start">D₁     teacher 1</text>
+<rect x="452" y="308" width="290" height="40" rx="8" fill="#f3edff" stroke="#d7c5ff" stroke-width="1.4"/>
+<text x="467" y="334" font-family="Inter, Arial, sans-serif" font-size="17" fill="#6d28d9" font-weight="600" text-anchor="start">D₂     teacher 2</text>
+<rect x="452" y="358" width="290" height="40" rx="8" fill="#f3edff" stroke="#d7c5ff" stroke-width="1.4"/>
+<text x="467" y="384" font-family="Inter, Arial, sans-serif" font-size="17" fill="#6d28d9" font-weight="600" text-anchor="start">Dₖ     teacher K</text>
+<text x="467" y="420" font-family="Inter, Arial, sans-serif" font-size="14" fill="#486581" font-weight="400" text-anchor="start">Key: group · version · rank · layout</text>
+<path d="M467 436 H728" fill="none" stroke="#d7dee9" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="467" y="461" font-family="Inter, Arial, sans-serif" font-size="19" fill="#172b4d" font-weight="700" text-anchor="start">1 anchor + K delta entries</text>
+<text x="467" y="484" font-family="Inter, Arial, sans-serif" font-size="14" fill="#486581" font-weight="400" text-anchor="start">not K(K−1) directed pair patches</text>
+<path d="M360 457 H399 V457 H435" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="836" y="151" width="355" height="105" rx="12" fill="#e9fbf3" stroke="#047857" stroke-width="1.4"/>
+<text x="853" y="180" font-family="Inter, Arial, sans-serif" font-size="19" fill="#047857" font-weight="700" text-anchor="start">Replica 0</text>
+<text x="853" y="207" font-family="Inter, Arial, sans-serif" font-size="21" fill="#172b4d" font-weight="700" text-anchor="start">teacher 1 → teacher 4</text>
+<text x="853" y="234" font-family="Inter, Arial, sans-serif" font-size="14" fill="#486581" font-weight="400" text-anchor="start">active version · rank-local live tensors</text>
+<rect x="836" y="278" width="355" height="105" rx="12" fill="#e9fbf3" stroke="#047857" stroke-width="1.4"/>
+<text x="853" y="307" font-family="Inter, Arial, sans-serif" font-size="19" fill="#047857" font-weight="700" text-anchor="start">Replica 1</text>
+<text x="853" y="334" font-family="Inter, Arial, sans-serif" font-size="21" fill="#172b4d" font-weight="700" text-anchor="start">teacher 2 → teacher 8</text>
+<text x="853" y="361" font-family="Inter, Arial, sans-serif" font-size="14" fill="#486581" font-weight="400" text-anchor="start">active version · rank-local live tensors</text>
+<rect x="836" y="405" width="355" height="105" rx="12" fill="#e9fbf3" stroke="#047857" stroke-width="1.4"/>
+<text x="853" y="434" font-family="Inter, Arial, sans-serif" font-size="19" fill="#047857" font-weight="700" text-anchor="start">Replica r</text>
+<text x="853" y="461" font-family="Inter, Arial, sans-serif" font-size="21" fill="#172b4d" font-weight="700" text-anchor="start">teacher K → teacher 3</text>
+<text x="853" y="488" font-family="Inter, Arial, sans-serif" font-size="14" fill="#486581" font-weight="400" text-anchor="start">active version · rank-local live tensors</text>
+<path d="M760 329 H798 V203 H836" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M798 329 V331 H836" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M798 329 V459 H836" fill="none" stroke="#486581" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="1020" y="542" font-family="Inter, Arial, sans-serif" font-size="14" fill="#047857" font-weight="600" text-anchor="middle">Pull source + target deltas; XOR in place</text>
+<rect x="24" y="581" width="1192" height="42" rx="10" fill="#f0fdf7" stroke="#bbecd5" stroke-width="1.4"/>
+<text x="44" y="608" font-family="Inter, Arial, sans-serif" font-size="17" fill="#047857" font-weight="700" text-anchor="start">Scale invariant: O(K) canonical deltas · at most 2 delta reads per uncached delta switch · no full anchor reload</text>
+</svg>
