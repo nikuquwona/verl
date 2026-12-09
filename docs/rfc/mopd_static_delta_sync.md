@@ -20,7 +20,9 @@ MOPD（Multi-Teacher On-Policy Distillation）中，多个领域 teacher 为 stu
 - **VERL — sharded dynamic delta sync.** 已于 2026-07-16 合并的 [#6974](https://github.com/verl-project/verl/pull/6974) 实现 `delta_sharded`：每个 trainer rank 维护本地 shard snapshot，按实际 BF16 bits 做 diff，将变化的 (index, value) 转换到 HF 坐标，稀疏 gather 到 rank 0，再通过 NCCL 发送给 SGLang。随后支持 vLLM 等路径。此方案证明动态 RL 中 snapshot/diff 与 sparse refit 可在 VERL 中解耦，但仍面向不断变化的 trainer→rollout 权重版本。
 - **MiniMax Forge V2.0 — MOPD expert hot-switching.** [Checkpoint Service and MOPD Expert Hot-Switching](https://www.minimax.io/blog/forge-v2) 是本 RFC 的直接参考。其同源专家之间的权重差异提前编码压缩并存入分布式内存，切换时 RDMA 拉取 delta，在 accelerator 恢复权重。报告称 40+ 领域专家使用该设计，压缩后 delta 约为完整 checkpoint 的 1%–10%，3T 模型切换低于 10s。具体 codec、anchor/teacher-pair 存储策略未在报告披露，这些数字也不直接适用于 VERL 或任意 teacher checkpoint。
 
-**本 RFC 的新增点：** 将前两项工作的动态权重传输思想用于固定 teacher 集合，同时借鉴 Forge 静态预计算的优势；设计一个可寻址、跨 replica 复用、存储随 teacher 数量线性增长的 delta 数据面。无需实时计算训练权重差，也不要求每个 teacher 独占推理实例。
+- **Model delta compression / serving prior art.** [ZipLLM / BitX (NSDI 2026), §4.2](https://arxiv.org/html/2505.06252v3) 对齐 base 与 fine-tune tensor，按 bit XOR，再用 Zstd 等无损 codec 压缩；即使大部分 word 有变化，仍可利用未变化的 bit。其 54.1% 是 3,048 个模型的组合存储去重与压缩结果，不是 teacher swap 传输或 GPU latency。[FM-Delta (NeurIPS 2024)](https://proceedings.nips.cc/paper_files/paper/2024/hash/7b75a7339dfb256ee4b4bec028a6890b-Abstract-Conference.html) 以整数映射和熵编码实现同源模型的无损 delta 存储。[DeltaZip (EuroSys 2025)](https://arxiv.org/abs/2312.05215) 则面向多全参微调模型 serving，通过剪枝、量化和 base/delta 分离计算实现有损压缩与服务复用。
+
+**本 RFC 的目标：** 将已有的静态模型 delta 与 VERL 动态权重传输思想应用于 MOPD，提供可寻址、跨 replica 复用、存储随 teacher 数量线性增长的 delta 数据面。Anchor-relative / XOR 压缩本身并非新发明；关注的是固定 serving layout 中的无损原地 teacher 切换、版本与故障语义，以及在 VERL 的实际 switch latency/throughput 收益。无需实时计算训练权重差，也不要求每个 teacher 独占推理实例。
 
 ## 2. Key insight
 
@@ -238,6 +240,53 @@ distillation:
 
 不要把 delta 强耦合到调度策略。现有 `delta_sharded` 的 bitwise diff / sparse encode / apply 语义可以作为参考或复用的小模块；其 trainer-side snapshot、rank-0 gather 与 NCCL broadcast 不适合直接移植到静态 teacher 的数据路径。
 
+### 4.6 Implementation sketch（待讨论）
+
+三个核心抽象保持独立：`DeltaStore` 持久化不可变 anchor delta；`Codec` 负责无损编码/解码与实际传输字节预算；`WeightSwitcher` 只管理 live tensors 和 active 版本，不负责调度。
+
+```python
+# Offline: per compatible serving layout / rank
+store = DeltaStore(anchor, layout)
+for teacher in teachers:
+    for tensor in teacher:
+        delta = bits(tensor) ^ bits(anchor[tensor.name])
+        store.put(teacher.version, tensor.name, encode(delta))
+```
+
+```python
+# Online: per replica / rank (raw bits, not floating-point arithmetic)
+def restore(replica, target):
+    source = replica.active_teacher
+    if source == target:
+        return
+    replica.fence()
+    if source is None or transfer_bytes(source, target) >= full_bytes:
+        load_full(target)
+    else:
+        for tensor in replica.weights:
+            live = bits(tensor)       # view of live storage
+            live ^= get_delta(source, tensor)
+            live ^= get_delta(target, tensor)
+```
+
+`transfer_bytes` 指实际数据路径字节数而非压缩文件大小：如果在 CPU 解压，需计入展开、转 sparse 等之后真正 H2D 的数据；如果在 GPU 解压，则可以传 compressed buffer。先以简单可测的路径实现，再用实测决定 codec 与 fallback 策略。
+
+```python
+# Controller: serialize switches, keep requests fenced until commit
+plans = prepare_all_ranks(target)
+drain_requests()
+try:
+    restore_all_ranks(plans)
+    wait_all_ranks()
+    invalidate_kv_cache()
+    commit_teacher_version(target)
+except Exception:
+    fence_all_ranks()
+    recover_full(target)  # restore and verify all ranks before any resume
+```
+
+此处是待 review 伪代码，尚不表示实现完成。实际接口应保证 source / target 版本、layout/anchor identity 与 checksum 一致；未就绪的 replica 不发布新版本。
+
 ## 5. Integration with existing VERL work
 
 | Work | 与此 RFC 的关系 |
@@ -261,8 +310,8 @@ distillation:
 - 从一个小型公开 base 出发，例如 Qwen2.5-0.5B 或 1.5B。挑选至少三份、最好 4–8 份可核实同源的全参 fine-tune teacher；如果没有合适公开 checkpoint，再做多条小规模独立微调训练，保存不同阶段。
 - synthetic sparse perturbation 仅用于单元测试、规模扩展（例如模拟 K=16/40）和速度上限，不作为真实 teacher 稀疏率的主要证据。
 - 对每个 teacher 测 anchor-relative delta，并抽样 pairwise switch 作为对照：
-  - per-tensor / layer 的 bitwise changed ratio；
-  - sparse XOR、XOR stream 压缩与 full checkpoint 压缩；直接 sparse overwrite 作为 oracle；
+  - per-tensor / layer 的 XOR nonzero-word ratio 及 bit-level Hamming distance；
+  - sparse XOR、XOR+Zstd（BitX baseline）、full+Zstd；直接 pair XOR+Zstd 和 sparse overwrite 作为对照。区分 disk/cache bytes、H2D bytes 与解码成本；
   - 逐 teacher 新增的预处理耗时及增量缓存占用；
   - 实际 A→B 读两份 compressed delta 的总 bytes（与直接 pair 与 full 对照）；
   - K=2/4/8/16/40 时 registry / metadata、缓存字节与冷/热切换压力。证明实现没有构建 K² pair 表。
@@ -304,6 +353,9 @@ distillation:
 
 ## References
 
+- [ZipLLM / BitX, NSDI 2026, §4.2](https://arxiv.org/html/2505.06252v3) · [implementation](https://github.com/ds2-lab/ZipLLM)
+- [FM-Delta, NeurIPS 2024](https://proceedings.nips.cc/paper_files/paper/2024/hash/7b75a7339dfb256ee4b4bec028a6890b-Abstract-Conference.html)
+- [DeltaZip, EuroSys 2025](https://arxiv.org/abs/2312.05215)
 - [MiniMax Forge V2.0 — Delta-Based Expert Hot-Switching](https://www.minimax.io/blog/forge-v2)
 - [Hugging Face: Shipping a Trillion Parameters With a Hub Bucket — Delta Weight Sync in TRL](https://huggingface.co/blog/delta-weight-sync)
 - [TRL #5417 — initial Xet buckets experiment](https://github.com/huggingface/trl/pull/5417)
