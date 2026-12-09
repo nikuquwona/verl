@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-
 from file_store import FileDeltaStore
 from static_delta import state_digest
 from switcher import WeightSwitcher
@@ -105,6 +104,22 @@ class SwitchTests(unittest.TestCase):
             self.switcher.commit(recovery)
         self.assertEqual(self.switcher.active, target)
 
+    def test_dense_wire_cost_selects_full(self):
+        # Repetitive dense XOR compresses on disk but the CPU decoder uploads all words.
+        versions = [
+            self.store.register(str(i), {"code": np.full(512, i, np.uint8), "scale": np.array(i, np.uint16)})
+            for i in (3, 4)
+        ]
+        cold = self.switcher.prepare(versions[0], mode="full")
+        self.switcher.restore(cold)
+        self.switcher.commit(cold)
+        plan = self.switcher.prepare(versions[1])
+        self.assertLess(plan.delta_disk_bytes, plan.full_bytes)
+        self.assertGreaterEqual(plan.delta_wire_bytes, plan.full_bytes)
+        self.assertEqual(plan.mode, "full")
+        self.switcher.restore(plan)
+        self.switcher.commit(plan)
+
     def test_stale_live_bytes_and_peer_abort(self):
         self.runtime.state["scale"][...] = 9
         with self.assertRaises(RuntimeError):
@@ -122,7 +137,7 @@ class TorchTests(unittest.TestCase):
     def test_float_bits_in_place(self):
         from torch_runtime import TorchRuntime
 
-        bits = torch.tensor([0, -2147483648, 0x7fc01234], dtype=torch.int32)
+        bits = torch.tensor([0, -2147483648, 0x7FC01234], dtype=torch.int32)
         live = bits.clone().view(torch.float32)
         runtime = TorchRuntime({"w": live}, layout_id="TP1/r0")
         ptr = live.data_ptr()

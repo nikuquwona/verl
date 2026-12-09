@@ -14,20 +14,20 @@
 """PyTorch CPU/CUDA runtime adapter for packed, rank-local live weights.
 
 The integer reinterpretation preserves raw bits; sparse patches transfer
-indices/words and scatter XOR into existing HBM. Dense/compressed XOR
-currently decodes on CPU and transfers full XOR words, so its wire cost
-is *not* the compressed file size. No custom CUDA kernel or serving hook.
+indices and words. zlib/zstd decode on CPU. Native frames cross the link
+compressed and decode on the bound CUDA stream.
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Mapping
 
 import numpy as np
 import torch
-
 from file_store import FileDeltaStore
+from native_frames import ALGORITHMS
 from static_delta import TeacherVersion, TensorPatch, TensorSpec, state_digest
 
 TorchState = Mapping[str, torch.Tensor]
@@ -71,11 +71,13 @@ class _SnapshotView(Mapping[str, np.ndarray]):
 
 
 class TorchRuntime:
-    def __init__(self, state: TorchState, *, layout_id: str):
+    def __init__(self, state: TorchState, *, layout_id: str, codecs=(), trace=None):
         if not state or not layout_id:
             raise ValueError("named live tensors and layout ID required")
         self.state = dict(state)
         self.layout_id = layout_id
+        self.codecs = {c.name: c for c in codecs}
+        self.trace = trace
         self.device = next(iter(self.state.values())).device
         self._layout()
 
@@ -89,7 +91,7 @@ class TorchRuntime:
             if tensor.numel():
                 spans.append((tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()))
         spans.sort()
-        if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        if any(a[1] > b[0] for a, b in zip(spans, spans[1:], strict=False)):
             raise ValueError("overlapping/tied live storage is unsupported")
         return specs, logical
 
@@ -105,45 +107,71 @@ class TorchRuntime:
         state = {name: _SnapshotView(self.state)[name] for name in specs}
         return FileDeltaStore.create(root, state, layout_id=self.layout_id, logical_dtypes=logical)
 
-    def register_teacher(self, store: FileDeltaStore, name: str, *, enable_zstd: bool = False) -> TeacherVersion:
+    def register_teacher(
+        self, store: FileDeltaStore, name: str, *, enable_zstd: bool = False, encoder=None
+    ) -> TeacherVersion:
         self.validate_layout(store)
         state = {key: _SnapshotView(self.state)[key] for key in self.state}
-        return store.register(name, state, enable_zstd=enable_zstd)
+        return store.register(name, state, enable_zstd=enable_zstd, encoder=encoder)
 
     def digest(self) -> str:
         return state_digest(_SnapshotView(self.state))
 
-    @torch.no_grad()
+    def _phase(self, name, transfer_bytes=0):
+        return self.trace.phase(name, transfer_bytes) if self.trace else nullcontext()
+
+    def _upload(self, host):
+        with self._phase("transfer", host.numel() * host.element_size()):
+            return host.to(self.device, non_blocking=True)
+
     def xor_patch(self, name: str, patch: TensorPatch) -> None:
+        self.apply_payload(name, patch, xor=True)
+
+    @torch.no_grad()
+    def apply_payload(self, name: str, patch: TensorPatch, *, xor: bool) -> None:
         tensor = self.state[name]
         if _raw_spec(tensor) != patch.spec:
             raise ValueError("live tensor does not match patch")
         words = _words(tensor)
-        indices, delta = patch.decode()
+        if patch.codec in ALGORITHMS:
+            self.codecs[patch.codec].apply(words, patch, xor=xor, upload=self._upload, phase=self._phase)
+            return
+        with self._phase("decode"):
+            indices, delta = patch.decode()
         if patch.codec == "zero":
+            if not xor:
+                with self._phase("apply"):
+                    words.zero_()
             return
-        signed = delta.view(np.dtype(f"i{delta.itemsize}")).copy()
-        updates = torch.from_numpy(signed).to(self.device)
+        host = torch.from_numpy(delta.view(np.dtype(f"i{delta.itemsize}")).copy())
+        if not xor:
+            if indices is not None:
+                raise ValueError("full copy requires a dense payload")
+            self._copy_host(words, host)
+            return
+        updates = self._upload(host)
         if indices is None:
-            torch.bitwise_xor(words, updates, out=words)
+            with self._phase("apply"):
+                words.bitwise_xor_(updates)
             return
-        # For small tensors transfer 4-byte coordinates, then widen on device
-        # for index_copy_. Large unsigned positions use int64 end to end.
-        if words.numel() < 2**31:
-            host_indices = indices.view(np.int32).copy()
-        else:
-            host_indices = indices.astype(np.int64)
-        idx = torch.from_numpy(host_indices).to(self.device).to(torch.int64)
-        values = torch.bitwise_xor(words.index_select(0, idx), updates)
-        words.index_copy_(0, idx, values)
+        # Transfer four-byte coordinates for small tensors; widen only on device.
+        host_indices = indices.astype(np.int32 if words.numel() < 2**31 else np.int64)
+        device_indices = self._upload(torch.from_numpy(host_indices))
+        with self._phase("apply"):
+            idx = device_indices.to(torch.int64)
+            values = torch.bitwise_xor(words.index_select(0, idx), updates)
+            words.index_copy_(0, idx, values)
+
+    def _copy_host(self, dest, host):
+        with self._phase("transfer", host.numel() * host.element_size()):
+            dest.copy_(host, non_blocking=True)
 
     @torch.no_grad()
     def copy_tensor(self, name: str, value: np.ndarray) -> None:
         tensor = self.state[name]
-        spec = _raw_spec(tensor)
-        raw = spec.words(value)
+        raw = _raw_spec(tensor).words(value)
         signed = raw.view(np.dtype(f"i{raw.itemsize}")).copy()
-        _words(tensor).copy_(torch.from_numpy(signed).to(self.device))
+        self._copy_host(_words(tensor), torch.from_numpy(signed))
 
     def synchronize(self) -> None:
         if self.device.type == "cuda":

@@ -33,11 +33,11 @@ from types import MappingProxyType
 from typing import Mapping
 
 import numpy as np
-
+from native_frames import ALGORITHMS, header_bytes
 from static_delta import State, TeacherVersion, TensorPatch, TensorSpec, reject_overlapping_storage, state_digest
 
 _FORMAT = 1
-_CODECS = frozenset({"zero", "raw", "sparse", "zlib", "zstd"})
+_CODECS = {"zero", "raw", "sparse", "zlib", "zstd", *ALGORITHMS}
 
 
 def _dump(path: Path, metadata: dict) -> None:
@@ -79,7 +79,9 @@ class PatchInfo:
 
     @property
     def wire_nbytes(self) -> int:
-        """CPU-decompress-then-H2D path, not compressed file size."""
+        """Bytes submitted to a CUDA device by the selected decoder."""
+        if self.codec in ALGORITHMS:
+            return self.nbytes - header_bytes(self.spec.nbytes)
         if self.codec == "zero":
             return 0
         if self.codec == "sparse":
@@ -98,7 +100,9 @@ class FileDeltaStore:
         self.anchor_digest: str = metadata["anchor_digest"]
         self._anchor_info: dict[str, dict] = metadata["tensors"]
         self.specs = MappingProxyType({name: _spec(info) for name, info in self._anchor_info.items()})
-        self.logical_dtypes = MappingProxyType({name: info["logical_dtype"] for name, info in self._anchor_info.items()})
+        self.logical_dtypes = MappingProxyType(
+            {name: info["logical_dtype"] for name, info in self._anchor_info.items()}
+        )
         if not self.layout_id or not self.specs or any(not name for name in self.specs):
             raise ValueError("invalid anchor layout")
         offset = 0
@@ -129,9 +133,9 @@ class FileDeltaStore:
             raise ValueError("a layout ID and named anchor tensors are required")
         specs = {name: TensorSpec.of(tensor) for name, tensor in anchor.items()}
         reject_overlapping_storage(anchor)
-        logical = dict(logical_dtypes) if logical_dtypes is not None else {
-            name: spec.dtype for name, spec in specs.items()
-        }
+        logical = (
+            dict(logical_dtypes) if logical_dtypes is not None else {name: spec.dtype for name, spec in specs.items()}
+        )
         if set(logical) != set(anchor) or any(not isinstance(x, str) or not x for x in logical.values()):
             raise ValueError("logical dtype metadata must match tensors")
         root.parent.mkdir(parents=True, exist_ok=True)
@@ -152,13 +156,16 @@ class FileDeltaStore:
                     }
                     payload.write(raw)
             (stage / "teachers").mkdir()
-            _dump(stage / "anchor.json", {
-                "format": _FORMAT,
-                "byteorder": sys.byteorder,
-                "layout_id": layout_id,
-                "anchor_digest": state_digest(anchor),
-                "tensors": info,
-            })
+            _dump(
+                stage / "anchor.json",
+                {
+                    "format": _FORMAT,
+                    "byteorder": sys.byteorder,
+                    "layout_id": layout_id,
+                    "anchor_digest": state_digest(anchor),
+                    "tensors": info,
+                },
+            )
             # Publish metadata and bytes together. Caller owns this store path.
             os.rename(stage, root)
         return cls(root)
@@ -183,8 +190,9 @@ class FileDeltaStore:
         """Read one exact anchor tensor via read-only mapping, with integrity check."""
         info, spec = self._anchor_info[name], self.specs[name]
         if spec.nbytes:
-            tensor = np.memmap(self.root / "anchor.bin", mode="r", dtype=spec.dtype,
-                               offset=info["offset"], shape=spec.shape)
+            tensor = np.memmap(
+                self.root / "anchor.bin", mode="r", dtype=spec.dtype, offset=info["offset"], shape=spec.shape
+            )
         else:
             tensor = np.empty(spec.shape, dtype=spec.dtype)
             tensor.setflags(write=False)
@@ -215,6 +223,8 @@ class FileDeltaStore:
                 raise ValueError("invalid zero patch metadata")
             if codec == "sparse" and (nnz == 0 or nbytes != nnz * (4 + spec.word_dtype.itemsize)):
                 raise ValueError("invalid sparse patch metadata")
+            if codec in ALGORITHMS and nbytes <= header_bytes(spec.nbytes):
+                raise ValueError("empty native frame")
             if codec == "raw" and nbytes != spec.nbytes:
                 raise ValueError("invalid raw patch metadata")
             checksum = bytes.fromhex(item["sha256"])
@@ -230,13 +240,17 @@ class FileDeltaStore:
         """Discover published immutable teacher versions; ignore staging directories."""
         versions = {}
         for directory in sorted((self.root / "teachers").iterdir()):
-            if not directory.is_dir() or len(directory.name) != 64 or not all(c in "0123456789abcdef" for c in directory.name):
+            if (
+                not directory.is_dir()
+                or len(directory.name) != 64
+                or not all(c in "0123456789abcdef" for c in directory.name)
+            ):
                 continue
             version, entries = self._read_teacher(directory)
             versions[version] = entries
         self._teachers = versions
 
-    def register(self, name: str, state: State, *, enable_zstd: bool = False) -> TeacherVersion:
+    def register(self, name: str, state: State, *, enable_zstd: bool = False, encoder=None) -> TeacherVersion:
         """Offline registration; read/map one anchor tensor and store one delta at a time."""
         if not isinstance(name, str) or not name:
             raise ValueError("teacher name must be nonempty")
@@ -253,7 +267,12 @@ class FileDeltaStore:
             entries = {}
             with (stage / "payload.bin").open("wb") as payload:
                 for tensor_name, target in state.items():
-                    patch = TensorPatch.encode(self.anchor_tensor(tensor_name), target, enable_zstd=enable_zstd)
+                    anchor = self.anchor_tensor(tensor_name)
+                    patch = (
+                        encoder(anchor, target)
+                        if encoder is not None
+                        else TensorPatch.encode(anchor, target, enable_zstd=enable_zstd)
+                    )
                     entries[tensor_name] = {
                         "codec": patch.codec,
                         "offset": payload.tell(),
@@ -262,13 +281,16 @@ class FileDeltaStore:
                         "sha256": patch.checksum.hex(),
                     }
                     payload.write(patch.payload)
-            _dump(stage / "manifest.json", {
-                "format": _FORMAT,
-                "layout_id": self.layout_id,
-                "anchor_digest": self.anchor_digest,
-                "teacher": {"name": version.name, "digest": version.digest},
-                "patches": entries,
-            })
+            _dump(
+                stage / "manifest.json",
+                {
+                    "format": _FORMAT,
+                    "layout_id": self.layout_id,
+                    "anchor_digest": self.anchor_digest,
+                    "teacher": {"name": version.name, "digest": version.digest},
+                    "patches": entries,
+                },
+            )
             os.rename(stage, directory)
         key, entries = self._read_teacher(directory)
         self._teachers[key] = entries
@@ -287,6 +309,8 @@ class FileDeltaStore:
         return TensorPatch(info.spec, info.codec, data, info.nonzero_words, info.checksum)
 
     def reconstruct_tensor(self, version: TeacherVersion, name: str) -> np.ndarray:
+        if self.info(version)[name].codec in ALGORITHMS:
+            raise ValueError("supply an independent full_loader for nvCOMP targets")
         target = self.anchor_tensor(name).copy()
         self.patch(version, name).apply_to(target)
         return target
