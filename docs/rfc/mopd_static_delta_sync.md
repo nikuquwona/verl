@@ -1,6 +1,6 @@
 # RFC（讨论稿 v0.4）：Scalable Precomputed Delta-Based Teacher Hot-Switching for MOPD
 
-**状态：** Design proposal / 尚未实施与性能验证
+**状态：** Design confirmed / 独立 CPU reference 已验证；真实 teacher/GPU benchmark 未完成
 **目标仓库：** verl-project/verl
 **基线：** upstream main @ `16b9826e7b43bb1fad86ab958ff0d1ee1c387ee1`（2026-12-09）
 
@@ -298,6 +298,10 @@ distillation:
 - **独立 patch PoC：不依赖 #8610。** 先将核心 representation、codec、registry、version 校验与任意 teacher 切换做得简单、可独立测试。该阶段不改 trainer、scheduler、teacher lifecycle 或 vLLM 服务。完成正确性和 microbenchmark 后，再评估怎样与社区已有 shared fleet 工作配合。
 - **阶段顺序：** CPU bit-exact reference → 少量真实同源 checkpoint 的压缩实验 → TP=1/2 GPU PoC → 社区集成。避免把 synthetic sparsity 测试或 CPU timings 宣称为模型或 GPU 性能结果。
 
+## Implementation progress
+
+- [Standalone CPU reference PoC](../../examples/mopd_static_delta_sync/README.md)：以一个 anchor 和每版本可逆 XOR delta 为核心，10 项正确性测试通过，40 个 synthetic teacher 的多 replica 切换与 1,200 次 scaling benchmark 通过。尚无真实 checkpoint 或 GPU 性能数据。
+
 ## References
 
 - [MiniMax Forge V2.0 — Delta-Based Expert Hot-Switching](https://www.minimax.io/blog/forge-v2)
@@ -312,4 +316,4 @@ distillation:
 - [#8610 on-demand teacher fleet — PR and files](https://github.com/verl-project/verl/pull/8610/files)
 - [#6705 Shared Teacher Pool RFC](https://github.com/verl-project/verl/issues/6705)
 
-*讨论稿，不表示上游已接受 RFC，也不表示本文方案已运行或验证。*
+*讨论稿，独立 CPU reference 已验证；不表示上游已接受 RFC，也不表示真实模型或 GPU 性能已验证。*

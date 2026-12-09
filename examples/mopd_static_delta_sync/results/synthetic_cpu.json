@@ -1,0 +1,371 @@
+{
+  "workload": "synthetic uniformly random uint16 bit changes; not real teacher checkpoints",
+  "scope": "CPU reference, byte counts exclude metadata; timings include checksums and full-state digests",
+  "python": "3.12.16",
+  "numpy": "2.3.5",
+  "words": 131072,
+  "switches_per_row": 60,
+  "seed": 20261209,
+  "results": [
+    {
+      "changed_word_density": 0.001,
+      "teachers": 2,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 2,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 1572,
+      "mean_two_delta_bytes": 1572.0,
+      "mean_two_delta_over_full": 0.005997,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 2
+      },
+      "cumulative_prepare_ms": 4.215,
+      "cpu_switch_p50_ms": 0.3679,
+      "cpu_switch_p95_ms": 0.7323,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.001,
+      "teachers": 4,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 4,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 3144,
+      "mean_two_delta_bytes": 1572.0,
+      "mean_two_delta_over_full": 0.005997,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 4
+      },
+      "cumulative_prepare_ms": 8.269,
+      "cpu_switch_p50_ms": 0.3439,
+      "cpu_switch_p95_ms": 0.5519,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.001,
+      "teachers": 8,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 8,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 6288,
+      "mean_two_delta_bytes": 1572.0,
+      "mean_two_delta_over_full": 0.005997,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 8
+      },
+      "cumulative_prepare_ms": 12.22,
+      "cpu_switch_p50_ms": 0.3686,
+      "cpu_switch_p95_ms": 0.6035,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.001,
+      "teachers": 16,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 16,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 12576,
+      "mean_two_delta_bytes": 1572.0,
+      "mean_two_delta_over_full": 0.005997,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 16
+      },
+      "cumulative_prepare_ms": 18.765,
+      "cpu_switch_p50_ms": 0.3554,
+      "cpu_switch_p95_ms": 0.5472,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.001,
+      "teachers": 40,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 40,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 31440,
+      "mean_two_delta_bytes": 1572.0,
+      "mean_two_delta_over_full": 0.005997,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 40
+      },
+      "cumulative_prepare_ms": 39.634,
+      "cpu_switch_p50_ms": 0.3671,
+      "cpu_switch_p95_ms": 0.5615,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.01,
+      "teachers": 2,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 2,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 15720,
+      "mean_two_delta_bytes": 15720.0,
+      "mean_two_delta_over_full": 0.059967,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 2
+      },
+      "cumulative_prepare_ms": 3.086,
+      "cpu_switch_p50_ms": 0.373,
+      "cpu_switch_p95_ms": 0.5376,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.01,
+      "teachers": 4,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 4,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 31440,
+      "mean_two_delta_bytes": 15720.0,
+      "mean_two_delta_over_full": 0.059967,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 4
+      },
+      "cumulative_prepare_ms": 4.712,
+      "cpu_switch_p50_ms": 0.3998,
+      "cpu_switch_p95_ms": 0.5924,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.01,
+      "teachers": 8,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 8,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 62880,
+      "mean_two_delta_bytes": 15720.0,
+      "mean_two_delta_over_full": 0.059967,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 8
+      },
+      "cumulative_prepare_ms": 8.705,
+      "cpu_switch_p50_ms": 0.4124,
+      "cpu_switch_p95_ms": 0.5805,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.01,
+      "teachers": 16,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 16,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 125760,
+      "mean_two_delta_bytes": 15720.0,
+      "mean_two_delta_over_full": 0.059967,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 16
+      },
+      "cumulative_prepare_ms": 15.933,
+      "cpu_switch_p50_ms": 0.3589,
+      "cpu_switch_p95_ms": 0.4833,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.01,
+      "teachers": 40,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 40,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 314400,
+      "mean_two_delta_bytes": 15720.0,
+      "mean_two_delta_over_full": 0.059967,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "sparse": 40
+      },
+      "cumulative_prepare_ms": 39.538,
+      "cpu_switch_p50_ms": 0.3781,
+      "cpu_switch_p95_ms": 0.5214,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.1,
+      "teachers": 2,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 2,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 112287,
+      "mean_two_delta_bytes": 112287.0,
+      "mean_two_delta_over_full": 0.428341,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "zlib": 2
+      },
+      "cumulative_prepare_ms": 5.277,
+      "cpu_switch_p50_ms": 1.7672,
+      "cpu_switch_p95_ms": 2.1224,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.1,
+      "teachers": 4,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 4,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 224456,
+      "mean_two_delta_bytes": 112231.55,
+      "mean_two_delta_over_full": 0.428129,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "zlib": 4
+      },
+      "cumulative_prepare_ms": 10.121,
+      "cpu_switch_p50_ms": 1.7774,
+      "cpu_switch_p95_ms": 2.1951,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.1,
+      "teachers": 8,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 8,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 448434,
+      "mean_two_delta_bytes": 112103.12,
+      "mean_two_delta_over_full": 0.427639,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "zlib": 8
+      },
+      "cumulative_prepare_ms": 19.731,
+      "cpu_switch_p50_ms": 1.7046,
+      "cpu_switch_p95_ms": 2.1149,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.1,
+      "teachers": 16,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 16,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 896155,
+      "mean_two_delta_bytes": 112015.68,
+      "mean_two_delta_over_full": 0.427306,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "zlib": 16
+      },
+      "cumulative_prepare_ms": 37.942,
+      "cpu_switch_p50_ms": 1.7638,
+      "cpu_switch_p95_ms": 2.0299,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.1,
+      "teachers": 40,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 40,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 2241051,
+      "mean_two_delta_bytes": 112058.38,
+      "mean_two_delta_over_full": 0.427469,
+      "switches_not_smaller_than_full": 0,
+      "codec_counts": {
+        "zlib": 40
+      },
+      "cumulative_prepare_ms": 92.56,
+      "cpu_switch_p50_ms": 1.6135,
+      "cpu_switch_p95_ms": 1.7894,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.5,
+      "teachers": 2,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 2,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 365046,
+      "mean_two_delta_bytes": 365046.0,
+      "mean_two_delta_over_full": 1.39254,
+      "switches_not_smaller_than_full": 60,
+      "codec_counts": {
+        "zlib": 2
+      },
+      "cumulative_prepare_ms": 10.423,
+      "cpu_switch_p50_ms": 2.8848,
+      "cpu_switch_p95_ms": 3.0909,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.5,
+      "teachers": 4,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 4,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 730167,
+      "mean_two_delta_bytes": 365089.7,
+      "mean_two_delta_over_full": 1.392707,
+      "switches_not_smaller_than_full": 60,
+      "codec_counts": {
+        "zlib": 4
+      },
+      "cumulative_prepare_ms": 20.665,
+      "cpu_switch_p50_ms": 3.4053,
+      "cpu_switch_p95_ms": 6.998,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.5,
+      "teachers": 8,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 8,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 1460350,
+      "mean_two_delta_bytes": 365100.27,
+      "mean_two_delta_over_full": 1.392747,
+      "switches_not_smaller_than_full": 60,
+      "codec_counts": {
+        "zlib": 8
+      },
+      "cumulative_prepare_ms": 42.311,
+      "cpu_switch_p50_ms": 3.1142,
+      "cpu_switch_p95_ms": 3.7936,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.5,
+      "teachers": 16,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 16,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 2920132,
+      "mean_two_delta_bytes": 365001.3,
+      "mean_two_delta_over_full": 1.392369,
+      "switches_not_smaller_than_full": 60,
+      "codec_counts": {
+        "zlib": 16
+      },
+      "cumulative_prepare_ms": 84.812,
+      "cpu_switch_p50_ms": 2.9311,
+      "cpu_switch_p95_ms": 3.4464,
+      "verified_switches": 60
+    },
+    {
+      "changed_word_density": 0.5,
+      "teachers": 40,
+      "full_tensor_bytes": 262144,
+      "delta_entries": 40,
+      "anchor_bytes": 262144,
+      "stored_delta_bytes": 7299677,
+      "mean_two_delta_bytes": 364994.12,
+      "mean_two_delta_over_full": 1.392342,
+      "switches_not_smaller_than_full": 60,
+      "codec_counts": {
+        "zlib": 40
+      },
+      "cumulative_prepare_ms": 214.609,
+      "cpu_switch_p50_ms": 2.9505,
+      "cpu_switch_p95_ms": 3.3671,
+      "verified_switches": 60
+    }
+  ]
+}
