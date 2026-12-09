@@ -233,6 +233,7 @@ distillation:
   teacher_weight_swap:
     backend: full     # full | static_delta
     codec: auto      # auto | nvcomp-lz4 | nvcomp-zstd | nvcomp-ans
+    verify_on_switch: true  # 固定 token 验收开启；性能对照两边均设 false
     anchor: /path/to/shared_base
     cache_dir: /path/to/teacher_cache
 ```
@@ -350,10 +351,10 @@ except Exception:
 
 - **实际训练调用链。** `main_ppo` 的 [trainer](../../verl/trainer/ppo/v1/trainer_base.py) 初始化 [MultiTeacherModelManager](../../verl/experimental/teacher_loop/teacher_model.py)。on-demand 模式把已配置的 teacher key 映射到同一个 router，共享 replica 数等于 teacher pool GPU 数除以 TP。每个样本继续由 [teacher scorer](../../verl/experimental/teacher_loop/teacher_manager.py) 提供 prompt logprobs。训练 loss 和 student 权重同步沿用原路径。
 - **切换边界。** [SharedTeacherServer.generate](../../verl/workers/rollout/vllm/teacher_server.py) 允许同版本请求并发。新版本等待旧评分完成，暂停接单，经 collective RPC 让[各 TP rank](../../verl/experimental/teacher_weights/vllm.py)恢复权重。所有 rank 返回成功、KV 清理成功并 commit 后才放行新请求。rank 报告局部失败时，对所有 rank 作废当前版本，从独立的 packed full 快照恢复；collective 通信结果不确定或全量恢复失败时，replica 拒绝继续评分，需要重建。
-- **生成可用缓存。** [export_vllm.py](../../examples/mopd_static_delta_sync/export_vllm.py) 让原生 vLLM loader 分别加载 anchor 和每个冻结 checkpoint，再从每个真实 TP rank 导出 packed live tensors。训练时按输入内容标识选择版本，校验引擎版本、设备架构、TP/rank、张量名、shape、dtype 和各版本的 bits。磁盘预算包含每个 teacher 的独立全量快照。
+- **生成可用缓存。** [export_vllm.py](../../examples/mopd_static_delta_sync/export_vllm.py) 让原生 vLLM loader 分别加载 anchor 和每个冻结 checkpoint，再从每个真实 TP rank 导出 packed live tensors。训练时按输入内容标识选择版本，校验引擎版本、设备架构、TP/rank、张量名、shape 和 dtype。默认额外回读 live 权重校验 bits；性能实验在 full 与 static_delta 两边都关闭这项回读。磁盘预算包含每个 teacher 的独立全量快照。
 - **可执行的数据面。** [WeightSwitcher](../../verl/experimental/teacher_weights/switcher.py) 管理版本、fence 和独立 full loader，[FileDeltaStore](../../verl/experimental/teacher_weights/file_store.py) 保存不可变的 rank-local anchor 和每个版本的 patch。[TorchRuntime](../../verl/experimental/teacher_weights/torch_runtime.py) 在现有张量上按位更新。调度器和在线请求生命周期仍由 serving engine 负责。
 - **Codec 与传输。** CPU 解压、sparse index/value 和可选 [nvCOMP adapter](../../verl/experimental/teacher_weights/nvcomp_codec.py) 各自计算实际传入设备的字节数。GPU adapter 面向 LZ4、Zstd、ANS，传送独立 native frame，在同一 Torch stream 分块解压，按解码长度缓存配置。真实 GPU 上需要逐个验证。
-- **已验证。** 52 项 CPU 测试通过。回归覆盖 resident 配置与路由、共享 replica 的实际 manager/client/server 方法、两个模拟 rank、混合并发评分、全量恢复、KV 拒绝和通信异常。Torch 使用 CPU 张量，Ray 远程句柄和 vLLM engine 使用替身。CUDA/nvCOMP 测试因缺少 GPU 跳过。原 NumPy 基准再次完成 1,200 次切换。临时 safetensors 与两个 CPU rank 跑通同一验证入口。随机初始化的微型 tied GPT-2 在固定 token 序列上，切换后的选定 logprob 与独立全量加载 B 的最大绝对差为 0。
+- **已验证。** 54 项 CPU 测试通过。回归覆盖 resident 配置与路由、共享 replica 的实际 manager/client/server 方法、两个模拟 rank、混合并发评分、全量恢复、KV 拒绝和通信异常。Torch 使用 CPU 张量，Ray 远程句柄和 vLLM engine 使用替身。CUDA/nvCOMP 测试因缺少 GPU 跳过。原 NumPy 基准再次完成 1,200 次切换。临时 safetensors 与两个 CPU rank 跑通同一验证入口。随机初始化的微型 tied GPT-2 在固定 token 序列上，切换后的选定 logprob 与独立全量加载 B 的最大绝对差为 0。
 - **资源交接。** [实验命令和环境要求](../../examples/mopd_static_delta_sync/README.md#reproduce-the-experiments) 覆盖 CPU 可压缩性、TP1 bitwise/logprob、相同主存介质的 full / compressed full / sparse XOR / compressed XOR 对照，以及 TP2 rank-local 校验。[训练 recipe 与验收命令](../../examples/on_policy_distillation_trainer/README.md#shared-qwen2-teachers-with-static-delta-weights) 包含离线导出、固定 token 的 resident/full/static_delta 评分对照和单步训练。最少需要一份 base、两份同源 Qwen2 全参 teacher、两个路由 key 的文本数据。单独验证 teacher 评分需要 TP1 一卡或 TP2 两卡；训练再加一张 student 卡。真实模型收益待测量。
 
 ## References

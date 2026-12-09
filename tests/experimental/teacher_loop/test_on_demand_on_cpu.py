@@ -69,6 +69,7 @@ def config(tmp_path):
 def test_training_configuration(tmp_path):
     cfg = config(tmp_path)
     assert omega_conf_to_dataclass(cfg.distillation).teacher_weight_swap.backend == "static_delta"
+    assert omega_conf_to_dataclass(cfg.distillation).teacher_weight_swap.verify_on_switch is True
     for field, value in [
         ("n_gpus_per_node", 3),
         ("teacher_serving", "bad"),
@@ -132,7 +133,7 @@ class CPUEngineServer:
 
 
 @pytest.fixture
-def fleet(tmp_path):
+def fleet(tmp_path, request):
     # Import the production server subclass against a CPU-only base actor.
     prefix = "verl.workers.rollout.vllm."
     modules = {
@@ -172,6 +173,8 @@ def fleet(tmp_path):
         release_server=SimpleNamespace(remote=Mock()),
     )
     cfg = config(tmp_path)
+    if hasattr(request, "param"):
+        cfg.distillation.teacher_weight_swap.verify_on_switch = request.param
     from verl.experimental.teacher_loop import teacher_model
 
     replica = SimpleNamespace(init_colocated=AsyncMock(), _server_handle=handle, _server_address="r0")
@@ -231,6 +234,21 @@ async def test_scoring_leases_and_full_recovery(fleet):
         "resume",
     ]
     assert all(w._teacher_switcher.active == w._teacher_versions["A"] for w in server.workers)
+
+
+@pytest.mark.parametrize("fleet", [True, False], indirect=True)
+@pytest.mark.asyncio
+async def test_switch_digest_reads(fleet):
+    server, teacher = fleet
+    verify = teacher.distillation_config.teacher_weight_swap.verify_on_switch
+    ranks = len(server.workers)
+    with patch.object(TorchRuntime, "digest", autospec=True, side_effect=TorchRuntime.digest) as digest:
+        await teacher.compute_teacher_logprobs_single([1], routing_key="A")  # cold full
+        assert digest.call_count == (ranks if verify else 0)
+        digest.reset_mock()
+        _, scores = await teacher.compute_teacher_logprobs_single([1], routing_key="B")  # two XORs
+        assert scores.item() == 2
+        assert digest.call_count == (2 * ranks if verify else 0)
 
 
 @pytest.mark.asyncio

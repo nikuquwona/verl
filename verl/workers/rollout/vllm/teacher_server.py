@@ -45,8 +45,8 @@ class TeacherMonitoringMiddleware:
 class SharedTeacherServer(vLLMHttpServer):
     http_middleware = TeacherMonitoringMiddleware
 
-    async def initialize_teachers(self, cache_dir, anchor, teachers, codec, backend):
-        await self.collective_rpc("init_teacher_weights", args=(cache_dir, anchor, teachers, codec))
+    async def initialize_teachers(self, cache_dir, anchor, teachers, codec, backend, verify_on_switch):
+        await self.collective_rpc("init_teacher_weights", args=(cache_dir, anchor, teachers, codec, verify_on_switch))
         self.teachers = set(teachers)
         self.backend = backend
         self.active_teacher = None

@@ -247,6 +247,7 @@ class TeacherWeightSwapConfig(BaseConfig):
     anchor: Optional[str] = None
     cache_dir: Optional[str] = None
     codec: str = "auto"
+    verify_on_switch: bool = True
 
 
 @dataclass
@@ -318,7 +319,7 @@ class DistillationConfig(BaseConfig):
         if self.teacher_serving != "resident":
             raise ValueError("teacher_serving must be resident or on_demand")
         swap = self.teacher_weight_swap
-        if swap.backend != "full" or swap.anchor or swap.cache_dir or swap.codec != "auto":
+        if swap.backend != "full" or swap.anchor or swap.cache_dir or swap.codec != "auto" or not swap.verify_on_switch:
             raise ValueError("teacher_weight_swap settings require teacher_serving=on_demand")
         if teacher_world_size_sum != total_pool_size:
             raise ValueError(

@@ -74,6 +74,8 @@ teacher_weight_swap:
   anchor: null
   cache_dir: null
   codec: auto
+  # Hash the live rank weights on switch. Disable for both backends when measuring latency.
+  verify_on_switch: true
 
 # multi-teacher configs
 teacher_models:

@@ -905,6 +905,7 @@ distillation:
     anchor: null
     cache_dir: null
     codec: auto
+    verify_on_switch: true
   teacher_models:
     teacher_model:
       _target_: verl.workers.config.DistillationTeacherModelConfig

@@ -98,7 +98,7 @@ class TeacherWeightWorker:
             raise ValueError("Full snapshot and delta target differ")
         return {"snapshot": str(full.root), "digest": version.digest}
 
-    def init_teacher_weights(self, cache_dir, anchor, teachers, codec):
+    def init_teacher_weights(self, cache_dir, anchor, teachers, codec, verify_on_switch):
         runtime, root = self._teacher_runtime(cache_dir, anchor, codec)
         store = FileDeltaStore(root / "deltas")
         full = {}
@@ -111,7 +111,7 @@ class TeacherWeightWorker:
             full[version] = snapshot
             self._teacher_versions[key] = version
         self._teacher_switcher = WeightSwitcher(
-            store, runtime, full_loader=lambda version, name: full[version].anchor_tensor(name)
+            store, runtime, full_loader=lambda version, name: full[version].anchor_tensor(name), verify=verify_on_switch
         )
 
     @torch.inference_mode()

@@ -242,7 +242,9 @@ class MultiTeacherModelManager:
             manager = TeacherModelManager(self.distillation_config, shared, self.resource_pool)
             _run_all(
                 [
-                    s.initialize_teachers.remote(swap.cache_dir, anchor, teachers, swap.codec, swap.backend)
+                    s.initialize_teachers.remote(
+                        swap.cache_dir, anchor, teachers, swap.codec, swap.backend, swap.verify_on_switch
+                    )
                     for s in manager.server_handles
                 ]
             )
