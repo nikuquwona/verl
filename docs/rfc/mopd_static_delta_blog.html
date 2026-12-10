@@ -40,6 +40,11 @@ h3{font-size:21px;line-height:1.4;letter-spacing:-.018em;margin:32px 0 12px}
 p{margin:0 0 17px}
 .lede{font-size:20px;line-height:1.75;letter-spacing:-.01em}
 strong{font-weight:650}
+.key{color:#84372d;font-weight:650;background:linear-gradient(transparent 61%,#f6e0d8 61%);padding:0 .06em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.math-inline{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",serif;font-size:1.03em;vertical-align:baseline}
+.formula math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",serif;font-size:1em}
+.formula.recovery{border-color:#b8cfc5;background:#f0f5f2}
+.formula.recovery .math-result{color:#28665a}
 .rule{border-top:1px solid var(--line);padding-top:30px}
 figure{margin:30px 0;min-width:0}
 .fig{border:1px solid var(--line);background:var(--wash);padding:25px 25px 22px;overflow:hidden}
@@ -148,8 +153,79 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 @media(max-width:1020px){.article-grid{grid-template-columns:170px minmax(0,1fr);gap:32px}.shell{padding:0 32px}}
 @media(max-width:780px){.article-grid{display:block;padding-top:27px}.toc{position:static;border-bottom:1px solid var(--line);padding:0 0 16px;margin:0 0 34px;display:flex;flex-wrap:wrap;gap:8px}.toc .label{width:100%;margin-bottom:4px}.toc a{padding:4px 8px;border:1px solid var(--line);font-size:12px}.toc .toc-foot{display:none}.shell{padding:0 22px}.hero{padding:42px 0 33px}.mast{min-height:64px}.wordmark{font-size:17px}.mark{width:20px;height:20px}nav{gap:13px;font-size:13px}.fig{padding:17px 13px}.compare{gap:10px}.panel{padding:10px}.trace .step{padding:10px}.fig-title{font-size:20px}.subtitle{letter-spacing:0}section{margin-bottom:48px}}
 @media(max-width:520px){body{font-size:16px;line-height:1.8}.shell{padding:0 17px}.wordmark{font-size:15px}.wordmark .mark{display:none}nav{gap:12px}.hero h1{font-size:43px}.subtitle{font-size:19px}.meta{gap:8px 11px}.hero-summary{font-size:16px}.lede{font-size:18px}.compare{grid-template-columns:1fr}.panel{padding:12px}.models{margin:12px auto 3px;width:80%}.gpu-row{width:80%;margin:0 auto 9px}.panel-desc{padding-top:8px}.flow-arrow{margin:7px 0}.wordrow{display:flex;flex-direction:column;align-items:stretch;gap:6px}.wordlabel{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.wordlabel small{margin:0}.bits b{max-width:none;height:25px}.scale-grid{grid-template-columns:1fr;gap:10px}.costband{gap:10px}.costband .num{font-size:29px}.node{padding:10px 6px;font-size:13px}.node small{font-size:11px;overflow-wrap:anywhere}.node-grid{gap:6px}.trace{grid-template-columns:1fr 1fr}.trace .step{padding:10px}.milestones{gap:8px}.metric .caption{font-size:12px}.metric .big{font-size:32px}.formula{font-size:21px}pre{font-size:12px;padding:12px}.callout{padding:13px 14px}.status-table{min-width:520px}.fig-top{margin-bottom:14px}}
+@media(max-width:520px){.formula math{font-size:clamp(16px,4.9vw,22px)}.formula{overflow-x:auto;justify-content:center}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
-@media print{.toc,nav,button,input{display:none}.shell{padding:0 20px;max-width:none}.article-grid{display:block}.hero{padding:20px 0}.fig,.codebox,.formula{break-inside:avoid}section{margin-bottom:35px}footer{padding:15px}}
+@page{
+  size:A4;
+  margin: 15mm 16mm 17mm;
+  @bottom-left{content:"INFRA / RESEARCH NOTES";font:8pt Arial;color:#767a76}
+  @bottom-right{content:counter(page) " / " counter(pages);font:8pt Arial;color:#767a76}
+}
+@media print{
+  *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
+  html{scroll-behavior:auto}
+  body{font-family:Arial,"Noto Sans CJK SC",sans-serif;font-size:10.7pt;line-height:1.65;color:#202021}
+  .shell{padding:0;max-width:none;width:100%}
+  header .mast{min-height:35px}
+  .wordmark{font-size:13pt}
+  .mark{width:17px;height:17px}
+  .toc,nav,button,input,.target-group,.range-labels{display:none!important}
+  .hero{padding:23px 0 20px}
+  .hero h1{font-size:39pt;line-height:1.04;margin-bottom:13px;letter-spacing:-.04em}
+  .eyebrow{font-size:8pt;margin-bottom:13px}
+  .subtitle{font-size:16pt;line-height:1.35;margin-bottom:12px}
+  .meta{font-size:9pt;gap:9px}
+  .meta .pill{font-size:8pt}
+  .hero-summary{font-size:10.7pt;margin-top:13px}
+  .article-grid{display:block;border-top:1px solid var(--line);padding-top:20px}
+  article{padding-bottom:0}
+  section{margin-bottom:24px}
+  section.rule{padding-top:20px}
+  h2{font-size:22pt;break-after:avoid;margin-bottom:11px;letter-spacing:-.025em}
+  h3{font-size:14pt;break-after:avoid}
+  p{margin:0 0 10px;orphans:2;widows:2}
+  .lede{font-size:11.5pt;line-height:1.6}
+  figure{margin:16px 0;break-inside:avoid}
+  .fig{padding:15px;break-inside:avoid}
+  .fig-top{margin-bottom:12px}
+  .fig-label{font-size:8.2pt}.fig-title{font-size:14.5pt;line-height:1.3}
+  figcaption{font-size:9pt;line-height:1.45;margin-top:7px}
+  .compare{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .panel{padding:10px}.panel-head{font-size:10pt;line-height:1.3}.panel-head span{font-size:8pt}
+  .models,.gpu-row{width:auto;margin:12px 0 4px}
+  .models-label,.flow-arrow small{font-size:8pt}
+  .tile{font-size:9pt;padding:7px 2px}
+  .tile.live{font-size:9pt}.tile.patch{padding:4px 2px}
+  .flow-arrow{margin:8px 0;font-size:17px}
+  .panel-desc{font-size:9pt;line-height:1.45;padding-top:8px}
+  .legend{margin-top:10px;font-size:8pt}
+  .formula{padding:10px 8px;margin:14px 0;break-inside:avoid;font-size:19pt}
+  .formula math{font-size:1em}
+  .wordflow{gap:7px;margin:12px 0}
+  .wordrow{display:grid;grid-template-columns:1fr 1.35fr;gap:6px}
+  .wordlabel{display:block;font-size:9.5pt}
+  .wordlabel small{display:block;font-size:8pt}
+  .bits b{width:auto;max-width:none;height:22px;font-size:8.8pt}
+  .math-note{font-size:9pt}
+  .scale-grid,.node-grid.two{grid-template-columns:1fr 1fr}
+  .sliderbox{padding:9px}.sliderbox label{font-size:9.5pt}.sliderbox output{font-size:19pt}
+  .scale-rows{gap:10px;margin:14px 0}.scale-label{font-size:9.5pt}.scale-label b{font-size:15pt}
+  .costband{padding-top:11px;margin-top:16px;gap:12px}
+  .costband .num{font-size:22pt}.costband .txt{font-size:9pt}
+  .arch{gap:6px}.node,.arch-arrow{font-size:10pt}.node{padding:9px}.node small{font-size:8.5pt}.arch-label{font-size:8.5pt}
+  .trace{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:10px 0 5px}
+  .trace .step{padding:9px;font-size:10pt}.trace .step b{font-size:16pt;margin-bottom:5px}.trace .step small{font-size:8.5pt}
+  .failure{font-size:9pt;margin-top:10px;padding:9px}
+  .codebox{break-inside:avoid;margin:12px 0}
+  .codehead{font-size:8pt;padding:6px 9px}
+  pre{font-size:8.2pt;line-height:1.5;padding:9px;white-space:pre-wrap;overflow:visible}
+  .milestones{margin:13px 0;gap:12px}
+  .metric{padding-top:8px}.metric .big{font-size:28pt}.metric .caption{font-size:9pt}
+  ul,ol{margin:8px 0 12px}
+  li{margin:5px 0}
+  .next{padding:13px;break-inside:avoid;margin-top:13px}
+  footer{display:none}
+}
 </style>
 </head>
 <body>
@@ -172,7 +248,7 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <section id="problem">
 <h2>Teacher switching is a data movement problem</h2>
 <p class="lede">在 Multi-Teacher On-Policy Distillation（MOPD）中，student 产生轨迹，多位领域 teacher 提供 logprobs 等蒸馏信号。如果我们有 40 位 teacher，却只有少量推理 GPU，就必须共享 serving replica。</p>
-<p>共享 GPU 后，每次 A → B 的切换仍可能需要把目标 B 的全量权重从 host 内存搬到 GPU HBM。一个 7B BF16 模型约有 <strong>14 GB</strong> 权重；即使不读盘，这笔 PCIe H2D 成本也会进入评分的关键路径。</p>
+<p>共享 GPU 后，每次 A → B 的切换仍可能需要把目标 B 的全量权重从 host 内存搬到 GPU HBM。一个 7B BF16 模型约有 <strong class="key">14 GB</strong> 权重；即使不读盘，这笔 PCIe H2D 成本也会进入评分的关键路径。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Motivation</div><p class="fig-title">同一批 teacher，三种权重驻留方式</p></div></div>
@@ -207,16 +283,20 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <figcaption><strong></strong>Shared serving 解决 GPU 复用；delta sync 减少切换时移动的字节。示意图。</figcaption>
 </figure>
 
-<p>普通 RL 的 trainer 权重不断变化，delta 需要每次同步时计算，并处理精度和布局转换。MOPD 的 teacher 则是冻结的：<strong>差异可以提前计算，反复使用。</strong> 这正是静态 delta 与动态 RL 权重同步的根本区别。</p>
-<p>所以我们的优化不是另一种 teacher offload，而是在同一共享调度下改变权重切换的数据面。直接参考是 <a href="https://www.minimax.io/blog/forge-v2">MiniMax Forge V2.0</a> 的 expert hot-switching。</p>
+<p>普通 RL 的 trainer 权重不断变化，delta 需要每次同步时计算，并处理精度和布局转换。MOPD 的 teacher 则是冻结的：<strong class="key">差异可以提前计算，反复使用。</strong> 这正是静态 delta 与动态 RL 权重同步的根本区别。</p>
+<p>所以我们的优化不是另一种 teacher offload，而是在同一共享调度下改变<strong class="key">权重切换的数据面</strong>。直接参考是 <a href="https://www.minimax.io/blog/forge-v2">MiniMax Forge V2.0</a> 的 expert hot-switching。</p>
 </section>
 <section id="anchor" class="rule">
 <h2>One anchor, many teachers</h2>
 <p>如果为每次 A → B 切换预计算一份 patch，40 位 teacher 就有 1,560 种有向组合；可逆 pair 也需要 780 份。我们希望支持任意 K 位 teacher，而非仅优化几个固定 pair。</p>
-<p>选择一个固定 anchor <span class="math">R</span>，令 <span class="math">U<sub>i</sub></span> 为 teacher <span class="math">i</span> 的 serving 权重 bit pattern。每位 teacher 只需要一份可逆 XOR mask：</p>
-<div class="formula" aria-label="D i equals U i bitwise XOR U R"><span><i>D</i><sub>i</sub> = <i>U</i><sub>i</sub> ⊕ <i>U</i><sub>R</sub></span></div>
-<p>由于 XOR 满足 <span class="math">x ⊕ x = 0</span>，GPU 上已经有 A 时，撤销 A 的 delta，再应用 B 的 delta，便精确恢复 B：</p>
-<div class="formula" aria-label="U A XOR D A XOR D B equals U R XOR D B equals U B"><span><i>U</i><sub>A</sub> ⊕ <i>D</i><sub>A</sub> ⊕ <i>D</i><sub>B</sub></span><span>= <i>U</i><sub>R</sub> ⊕ <i>D</i><sub>B</sub> = <i>U</i><sub>B</sub></span></div>
+<p>选择一个<strong class="key">固定 anchor</strong> <math class="math-inline"><mi>R</mi></math>，令 <math class="math-inline"><msub><mi>U</mi><mi>i</mi></msub></math> 为 teacher <math class="math-inline"><mi>i</mi></math> 的 serving 权重 bit pattern。每位 teacher 只需要一份<strong class="key">可逆 XOR mask</strong>：</p>
+<div class="formula" aria-label="D i equals U i bitwise XOR U R">
+<math display="block"><msub><mi>D</mi><mi>i</mi></msub><mo>=</mo><msub><mi>U</mi><mi>i</mi></msub><mo>⊕</mo><msub><mi>U</mi><mi>R</mi></msub></math>
+</div>
+<p>由于 XOR 满足 <math class="math-inline"><mi>x</mi><mo>⊕</mo><mi>x</mi><mo>=</mo><mn>0</mn></math>，GPU 上已经有 A 时，撤销 A 的 delta，再应用 B 的 delta，便精确恢复 B：</p>
+<div class="formula recovery" aria-label="U A XOR D A XOR D B equals U R XOR D B equals U B">
+<math display="block"><msub><mi>U</mi><mi>A</mi></msub><mo>⊕</mo><msub><mi>D</mi><mi>A</mi></msub><mo>⊕</mo><msub><mi>D</mi><mi>B</mi></msub><mo>=</mo><msub><mi>U</mi><mi>R</mi></msub><mo>⊕</mo><msub><mi>D</mi><mi>B</mi></msub><mo>=</mo><mrow class="math-result"><msub><mi>U</mi><mi>B</mi></msub></mrow></math>
+</div>
 <figure>
 <div class="fig" id="xor-demo">
 <div class="demo-head"><div><div class="fig-label">Interactive intuition · raw BF16 bits</div><p class="fig-title">一枚 16-bit 权重如何切换</p></div><div class="target-group" role="group" aria-label="选择目标 teacher">目标 <button type="button" data-target="B" aria-pressed="true">B</button><button type="button" data-target="C" aria-pressed="false">C</button><button type="button" data-target="R" aria-pressed="false">R</button></div></div>
@@ -233,7 +313,7 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <figcaption><strong>可逆组合的示意。</strong> 手工构造的 bit pattern，不代表实测 checkpoint。任意目标只需要相对 anchor 的 patch。</figcaption>
 </figure>
 
-<p>我们不需要在 HBM 额外保存一份 R，也不用浮点减法再加回。因此没有 rounding drift；正确切换后的 live 权重与全量加载目标在 bit 层面一致。Canonical cache 只需一个 anchor 和 O(K) 份 delta；全量 fallback 文件仍单独保留。</p>
+<p>我们不需要在 HBM 额外保存一份 R，也不用浮点减法再加回。因此没有 rounding drift；正确切换后的 live 权重与全量加载目标<strong class="key">逐 bit 一致（bit-exact）</strong>。Canonical cache 只需一个 anchor 和 <strong class="key"><math class="math-inline"><mi>O</mi><mo>(</mo><mi>K</mi><mo>)</mo></math> 份 delta</strong>；全量 fallback 文件仍单独保留。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Storage & communication scaling · illustrative</div><p class="fig-title">当 teacher 数量增长</p></div></div>
@@ -254,7 +334,7 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 </section>
 <section id="layout" class="rule">
 <h2>Diff the bytes you actually serve</h2>
-<p>Trainer 的 BF16 shard 不一定等于 serving runtime 的 tensor。vLLM 可能融合参数、重新切分 TP rank；量化还会改变 code 和 scale。既然 teacher 冻结，我们可以直接用原生 vLLM loader 在离线阶段生成 <strong>rank-local packed representation</strong>，然后计算 XOR。在线不需要再次 reshard。</p>
+<p>Trainer 的 BF16 shard 不一定等于 serving runtime 的 tensor。vLLM 可能融合参数、重新切分 TP rank；量化还会改变 code 和 scale。既然 teacher 冻结，我们可以直接用原生 vLLM loader 在离线阶段生成 <strong class="key">rank-local packed representation</strong>，然后计算 XOR。在线不需要再次 reshard。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Offline preprocessing & online serving</div><p class="fig-title">预处理一次，多个 replica 独立热切换</p></div></div>
@@ -275,10 +355,12 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <figcaption><strong>数据布局。</strong> 图示 TP=2，两个 replica 独立记录 active version，共享离线 rank-local 文件；首版单机 H2D，RDMA 是后续工作。</figcaption>
 </figure>
 
-<p>同源不保证 delta 很稀疏。Sparse XOR 用索引和差异 word 表示；bit-level XOR 也可以通过无损压缩利用相似的高位。真正决定 H2D 的是<strong>何处解码</strong>：若在 CPU 展开，要传展开后的内容；若在 GPU 上用 nvCOMP，就可以传 compressed native frame。</p>
-<p>对于 BF16，设 <span class="math">ρ</span> 为非零 XOR word 占比。未压缩的 int32 index + 2-byte word 的单份 sparse patch 与 full 的比值为：</p>
-<div class="formula" aria-label="Sparse bytes over full bytes equals 3 rho"><span class="frac"><span><i>B</i><sub>sparse</sub></span><span><i>B</i><sub>full</sub></span> = <span class="frac"><span>6<i>ρN</i></span><span>2<i>N</i></span> = 3<i>ρ</i></div>
-<p>一次 A → B 要读两份 delta。因此两份相同密度的 sparse mask 在 ρ ≥ 1/6 时，未压缩 payload 已不占优。实现使用实际 <code>wire_nbytes</code> 来选择 delta 或 dense fallback；最终收益要测 decode、apply 和完整 switch latency。</p>
+<p>同源不保证 delta 很稀疏。Sparse XOR 用索引和差异 word 表示；bit-level XOR 也可以通过无损压缩利用相似的高位。真正决定 H2D 的是<strong class="key">何处解码</strong>：若在 CPU 展开，要传展开后的内容；若在 GPU 上用 nvCOMP，就可以传 compressed native frame。</p>
+<p>对于 BF16，设 <math class="math-inline"><mi>ρ</mi></math> 为非零 XOR word 占比，<math class="math-inline"><mi>N</mi></math> 为 BF16 参数 word 数。未压缩的 int32 index + 2-byte word 的单份 sparse patch 与 full 的比值为：</p>
+<div class="formula" aria-label="Sparse bytes over full bytes equals six rho N over two N equals three rho">
+<math display="block"><mfrac><msub><mi>B</mi><mtext>sparse</mtext></msub><msub><mi>B</mi><mtext>full</mtext></msub></mfrac><mo>=</mo><mfrac><mrow><mn>6</mn><mi>ρ</mi><mi>N</mi></mrow><mrow><mn>2</mn><mi>N</mi></mrow></mfrac><mo>=</mo><mn>3</mn><mi>ρ</mi></math>
+</div>
+<p>一次 A → B 要读两份 delta。因此两份相同密度的 sparse mask 在 <math class="math-inline"><mi>ρ</mi><mo>≥</mo><mn>1</mn><mo>/</mo><mn>6</mn></math> 时，未压缩 payload 已不占优。实现使用实际 <code>wire_nbytes</code> 来选择 delta 或 dense fallback；最终收益要测 decode、apply 和完整 switch latency。</p>
 </section>
 <section id="integration" class="rule">
 <h2>Putting it into VERL</h2>
@@ -295,7 +377,7 @@ self.runtime.synchronize()
 self._verify(plan.target)
 self._restored = True</code></pre></div>
 
-<p>控制面必须保证多 rank 一致性。恢复过程中权重不能用于推理；旧 KV cache 也不能在新 teacher 下复用。只有全部 rank 恢复并清理缓存之后才发布目标版本。</p>
+<p>控制面必须保证多 rank 一致性。恢复过程中权重不能用于推理；旧 KV cache 也不能在新 teacher 下复用。只有<strong class="key">全部 rank 恢复并清理缓存</strong>之后才发布目标版本。</p>
 <figure><div class="fig"><div class="fig-top"><div><div class="fig-label">Switch lifecycle</div><p class="fig-title">A → B 是跨 rank 的一次版本切换</p></div></div>
 <div class="trace"><div class="step"><b>01</b>Drain & fence<small>锁住 admission，等待 A 在途请求结束</small></div><div class="step"><b>02</b>Restore all ranks<small>各 rank 准备并恢复；同步，必要时核对 bits</small></div><div class="step"><b>03</b>Reset cache<small>所有 rank 恢复后清理旧 prefix/KV</small></div><div class="step final"><b>04</b>Commit B<small>发布 target version，恢复新请求</small></div></div>
 <div class="failure"><strong>Failure path:</strong> 收齐明确的 rank 失败响应：作废当前版本，从 full snapshot 恢复。通信结果不确定或恢复失败：保持 fenced。</div></div><figcaption><strong>切换事务。</strong> 任何中间态都不对外服务。实际实现见 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/workers/rollout/vllm/teacher_server.py">SharedTeacherServer</a> 及 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/experimental/teacher_weights/vllm.py">TeacherWeightWorker</a>。</figcaption></figure>
@@ -306,10 +388,10 @@ self._restored = True</code></pre></div>
 <h2>What we know so far</h2>
 <div class="milestones"><div class="metric"><span class="big">54</span><span class="caption">CPU 回归测试通过<br>覆盖配置、路由、版本、失败恢复等</span></div><div class="metric"><span class="big">1,200</span><span class="caption">NumPy reference 合成切换<br>逐 bit 一致</span></div><div class="metric"><span class="big">0</span><span class="caption">微型随机 GPT-2 的选定 token logprob 最大绝对差</span></div></div>
 
-<p>这些是 CPU/reference 测试；Ray/vLLM 服务使用替身。GPU raw BF16 XOR smoke 已通过，但真实多 teacher checkpoint、TP1/TP2 vLLM parity 和完整训练性能尚未验证。</p>
+<p>这些是 CPU/reference 测试；Ray/vLLM 服务使用替身。GPU raw BF16 XOR smoke 已通过，但真实多 teacher checkpoint、TP1/TP2 vLLM parity 和<strong class="key">完整训练性能尚未验证</strong>。</p>
 <p>接下来只回答三个问题：</p>
 <ol><li><strong>Can we compress?</strong> 用真实同源 teacher 测两份 patch 的实际 wire bytes，和 full 对照。</li><li><strong>Is it exact?</strong> 用 TP1/TP2 验证反复切换的 live bits、logprobs 与 KV invalidation。</li><li><strong>Is it faster?</strong> 固定模型、路由、GPU 数、缓存介质和 verify 设置，比较 full vs delta 的 switch p50/p95、评分吞吐和 student step time。</li></ol>
-<p>在真实数据出来之前，不宣称压缩比或性能提升。若不能优于 full，不继续堆复杂优化。</p>
+<p>在真实数据出来之前，<strong>不宣称压缩比或性能提升。</strong>若不能优于 full，不继续堆复杂优化。</p>
 <p><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/examples/mopd_static_delta_sync/README.md#reproduce-the-experiments">实验方案与复现入口</a></p>
 </section>
 <section id="related" class="rule">
