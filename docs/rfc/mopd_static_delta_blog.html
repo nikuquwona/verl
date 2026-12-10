@@ -160,19 +160,19 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <h1>Switching Teachers Without Moving the Whole Model</h1>
 <p class="subtitle">为 MOPD 设计一种可逆、可扩展的静态 Delta Sync 数据面</p>
 <div class="meta"><span>December 10, 2026</span><span>·</span><span>VERL community contribution</span><span class="pill">Work in progress</span></div>
-<p class="hero-summary">多个冻结 teacher 可以共享同一组推理 GPU。我们的目标是在每次切换时，只搬运恢复目标权重所必需的差异，而不是整份 checkpoint。本文从权重切换的物理成本出发，解释 anchor-relative XOR delta、rank-local serving representation，以及如何将它接入 VERL 的真实蒸馏路径。</p>
+<p class="hero-summary">多个冻结 teacher 共享推理 GPU 时，能否只传输差异，却恢复完整、精确的目标权重？我们将一次性预计算的可逆 delta 接入 VERL 的 MOPD 评分路径。</p>
 </div>
 <div class="article-grid">
 <aside class="toc" aria-label="文章目录">
 <div class="label">On this page</div>
-<a href="#problem">切换的物理成本</a><a href="#insight">冻结权重的特殊性</a><a href="#anchor">从两位 teacher 到任意 K</a><a href="#layout">在哪里做 delta</a><a href="#data">传输与解码</a><a href="#integration">VERL 实际实现</a><a href="#evidence">验证与实验计划</a><a href="#related">相关工作</a><a href="#next">下一步</a>
+<a href="#problem">为什么切换成本高</a><a href="#anchor">One anchor, many teachers</a><a href="#layout">在哪做 delta</a><a href="#integration">实际实现</a><a href="#evidence">验证与下一步</a><a href="#related">相关工作</a>
 <div class="toc-foot">基于 RFC v0.4<br>实现快照 <a href="https://github.com/nikuquwona/verl/commit/1774c570297872f93c11a610dd84293e749d55e3">1774c570</a></div>
 </aside>
 <article>
 <section id="problem">
-<h2>The cost of switching teachers</h2>
-<p class="lede">在 Multi-Teacher On-Policy Distillation（MOPD）中，student 生成轨迹，不同领域的 teacher 为这些轨迹计算蒸馏信号。Teacher 不参与 optimizer update，因此每位 teacher 的权重在当前蒸馏阶段是固定的。</p>
-<p>最直接的服务方式是每位 teacher 独占推理实例。但如果有 40 位 teacher，而 GPU 只够部署少数几个实例，就需要复用 GPU。已有 offload、sleep/wake 或 on-demand teacher fleet 可以调度这组资源：当新的领域请求到来，拿一个 replica 卸载 A，再加载 B。</p>
+<h2>Teacher switching is a data movement problem</h2>
+<p class="lede">在 Multi-Teacher On-Policy Distillation（MOPD）中，student 产生轨迹，多位领域 teacher 提供 logprobs 等蒸馏信号。如果我们有 40 位 teacher，却只有少量推理 GPU，就必须共享 serving replica。</p>
+<p>共享 GPU 后，每次 A → B 的切换仍可能需要把目标 B 的全量权重从 host 内存搬到 GPU HBM。一个 7B BF16 模型约有 <strong>14 GB</strong> 权重；即使不读盘，这笔 PCIe H2D 成本也会进入评分的关键路径。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Motivation</div><p class="fig-title">同一批 teacher，三种权重驻留方式</p></div></div>
@@ -204,32 +204,19 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 </div>
 <div class="legend"><span><i class="swatch anchor"></i>Host checkpoint</span><span><i class="swatch delta"></i>Precomputed patch</span><span><i class="swatch active"></i>Live GPU weights</span></div>
 </div>
-<figcaption><strong>三种模式的区别。</strong> Shared serving 解决 GPU 复用问题；delta sync 解决共享实例上切换权重需要移动多少字节的问题。图示不代表已测量性能。</figcaption>
+<figcaption><strong></strong>Shared serving 解决 GPU 复用；delta sync 减少切换时移动的字节。示意图。</figcaption>
 </figure>
-<p>从物理角度看，一次 full swap 就是把 host 内存中的目标 tensor 复制到 GPU HBM。在单机，关键路径经过 PCIe H2D 与 device memory write；跨机才会进一步涉及 NIC、网络和 RDMA。即使排除了磁盘读盘，BF16 的 70 亿参数模型也约有 <strong>14 GB</strong> 的原始权重。若切换频繁，这部分数据搬运会进入 teacher scoring 的关键路径。</p>
-<div class="callout"><strong>Scope</strong>我们优化的是权重切换的数据面，不替换 teacher scheduler、不改变路由语义，也不把资源复用本身的收益归因于 delta。</div>
-</section>
-<section id="insight" class="rule">
-<h2>Frozen weights change the problem</h2>
-<p>普通 RL 中，trainer 持续更新 student 权重。同步时只有当下的新旧版本，差异通常需要在线计算；即使记录了 dirty positions，还需要处理精度转换、reshard 与 serving layout。</p>
-<p>MOPD 的 teacher 则提前存在。我们可以在系统启动前，对固定版本做一次昂贵的布局转换、比对与压缩；之后每次切换反复复用这个结果。这让优化目标从<strong>在线计算 delta</strong> 变成<strong>离线编码、在线恢复</strong>。</p>
-<div class="table-wrap"><table><thead><tr><th>问题</th><th>Dynamic RL weight sync</th><th>Static MOPD hot-swap</th></tr></thead><tbody>
-<tr><td>源与目标</td><td>连续更新的 rollout 版本</td><td>任意已知的冻结 teacher</td></tr>
-<tr><td>差异何时计算</td><td>每次同步</td><td>离线一次</td></tr>
-<tr><td>数据表示</td><td>Trainer shard → serving shard</td><td>预先得到 serving rank-local tensor</td></tr>
-<tr><td>额外状态</td><td>Snapshot / dirty tracking / optimizer state</td><td>固定 anchor + immutable patches</td></tr>
-<tr><td>复用</td><td>特定相邻版本</td><td>多次任意切换</td></tr>
-</tbody></table></div>
-<p>最初的灵感来自 <a href="https://www.minimax.io/blog/forge-v2">MiniMax Forge V2.0</a> 的同源专家热切换。我们的设计进一步明确了 VERL 中的表示、缓存规模和故障语义；不假定 Forge 未公开的具体实现。</p>
+
+<p>普通 RL 的 trainer 权重不断变化，delta 需要每次同步时计算，并处理精度和布局转换。MOPD 的 teacher 则是冻结的：<strong>差异可以提前计算，反复使用。</strong> 这正是静态 delta 与动态 RL 权重同步的根本区别。</p>
+<p>所以我们的优化不是另一种 teacher offload，而是在同一共享调度下改变权重切换的数据面。直接参考是 <a href="https://www.minimax.io/blog/forge-v2">MiniMax Forge V2.0</a> 的 expert hot-switching。</p>
 </section>
 <section id="anchor" class="rule">
 <h2>One anchor, many teachers</h2>
-<p>为每一对 A、B 预计算差异似乎最简单：一次只读一份 patch。但是 40 位 teacher 的所有有向切换就有 1,560 种。即使采用可逆 pair，仍需要 780 份。新增一位 teacher 还要更新多组 pair。</p>
-<p>我们选择一个共享 reference <span class="math">R</span>。令 <span class="math">U<sub>i</sub></span> 表示 teacher <span class="math">i</span> 的实际 serving tensor 的 bit pattern（不是浮点数值）。对每位 teacher 只生成一份相对 anchor 的 XOR mask：</p>
+<p>如果为每次 A → B 切换预计算一份 patch，40 位 teacher 就有 1,560 种有向组合；可逆 pair 也需要 780 份。我们希望支持任意 K 位 teacher，而非仅优化几个固定 pair。</p>
+<p>选择一个固定 anchor <span class="math">R</span>，令 <span class="math">U<sub>i</sub></span> 为 teacher <span class="math">i</span> 的 serving 权重 bit pattern。每位 teacher 只需要一份可逆 XOR mask：</p>
 <div class="formula" aria-label="D i equals U i bitwise XOR U R"><span><i>D</i><sub>i</sub> = <i>U</i><sub>i</sub> ⊕ <i>U</i><sub>R</sub></span></div>
-<p>XOR 具备自反性：<span class="math">x ⊕ x = 0</span>。所以 GPU 上已经有 A 时，先 XOR A 的差分就回到 R，再 XOR B 的差分就得到 B：</p>
-<div class="formula" aria-label="U B equals U A XOR D A XOR D B equals U B"><span><i>U</i><sub>A</sub> ⊕ <i>D</i><sub>A</sub> ⊕ <i>D</i><sub>B</sub></span><span>= <i>U</i><sub>R</sub> ⊕ <i>D</i><sub>B</sub> = <i>U</i><sub>B</sub></span></div>
-<p>中间的 R 只是逻辑状态，我们不需要额外在 HBM 中保存一份完整 anchor，也无需做浮点减法和加法。A → B → A 不会因数值舍入累积误差。在布局一致且正确恢复的前提下，目标权重可逐 bit 与 dense load 一致。</p>
+<p>由于 XOR 满足 <span class="math">x ⊕ x = 0</span>，GPU 上已经有 A 时，撤销 A 的 delta，再应用 B 的 delta，便精确恢复 B：</p>
+<div class="formula" aria-label="U A XOR D A XOR D B equals U R XOR D B equals U B"><span><i>U</i><sub>A</sub> ⊕ <i>D</i><sub>A</sub> ⊕ <i>D</i><sub>B</sub></span><span>= <i>U</i><sub>R</sub> ⊕ <i>D</i><sub>B</sub> = <i>U</i><sub>B</sub></span></div>
 <figure>
 <div class="fig" id="xor-demo">
 <div class="demo-head"><div><div class="fig-label">Interactive intuition · raw BF16 bits</div><p class="fig-title">一枚 16-bit 权重如何切换</p></div><div class="target-group" role="group" aria-label="选择目标 teacher">目标 <button type="button" data-target="B" aria-pressed="true">B</button><button type="button" data-target="C" aria-pressed="false">C</button><button type="button" data-target="R" aria-pressed="false">R</button></div></div>
@@ -243,8 +230,10 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <p class="math-note" id="xorCheck">逐位比较结果与目标权重：一致。</p>
 <div class="legend"><span><i class="swatch delta"></i>需要翻转的 bit</span><span><i class="swatch active"></i>live 位值 1</span></div>
 </div>
-<figcaption><strong>可逆组合的示意。</strong> 手工构造的 16-bit pattern，仅用于理解数学操作，不是实际 checkpoint 稀疏率。选择任意目标时都只需对应的 anchor-relative delta。</figcaption>
+<figcaption><strong>可逆组合的示意。</strong> 手工构造的 bit pattern，不代表实测 checkpoint。任意目标只需要相对 anchor 的 patch。</figcaption>
 </figure>
+
+<p>我们不需要在 HBM 额外保存一份 R，也不用浮点减法再加回。因此没有 rounding drift；正确切换后的 live 权重与全量加载目标在 bit 层面一致。Canonical cache 只需一个 anchor 和 O(K) 份 delta；全量 fallback 文件仍单独保留。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Storage & communication scaling · illustrative</div><p class="fig-title">当 teacher 数量增长</p></div></div>
@@ -259,14 +248,13 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 </div>
 <div class="costband" aria-live="polite"><div><span class="num" id="fullGB">14.0 GB</span><span class="txt">Full swap · 7B BF16（约）</span></div><div><span class="num accent" id="deltaGB">1.4 GB</span><span class="txt" id="deltaTxt">两份 patch 的理论传输量 · 10% of full</span></div></div>
 </div>
-<figcaption><strong>从二次到线性。</strong> 条形图仅比较 patch 数量，不比较编码后的实际容量。右侧假定 A/B 各自相同的传输比例 q，且同时 cache miss；这不是实测压缩率或延迟。实际比较需计入两份 delta、decode、apply、cache 和 metadata；首次未驻留或 layout 不兼容时不能直接 apply delta。</figcaption>
+<figcaption><strong>从二次到线性。</strong> 条形图表示 patch 数量，不是容量。传输例子假定两份 patch 同样大小且未命中缓存；不是实测压缩率或延迟。</figcaption>
 </figure>
-<p>Canonical delta cache 的数量是 O(K)，字节数为一个 anchor 加上所有编码 delta 的大小。直接 pair cache 可以作为后续有界优化；第一版没有为每一对 teacher 预生成 patch。为独立 full fallback 保留的全量快照也需要计入磁盘预算。</p>
+
 </section>
 <section id="layout" class="rule">
-<h2>Diff the representation you actually serve</h2>
-<p>数学上相同的模型权重，在训练和 serving 过程中可能以完全不同的方式存放。Trainer 可能使用 FSDP 或 Megatron shard；vLLM 可能融合 QKV、改变参数布局并按 TP 重新切分。如果在 trainer 的 BF16 座标中计算 delta，在线应用前还要安排布局转换；量化后，code 和 scale 的变化也不一定与 BF16 dirty positions 相同。</p>
-<p>我们在静态 teacher 这里选择<strong>先按真实 vLLM loader 得到最终 rank-local live tensor，再计算 XOR</strong>。Anchor 和每位 teacher 的布局必须一致。离线导出与在线运行共享相同的模型、dtype、TP/rank、设备和引擎布局标识。与动态 RL 的 <a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/docs/rfc/hybrid_quantized_delta_analysis.md">Hybrid Worker</a> 相比，它不需要每一步在线重新导出或量化；未来如果支持量化，则应在最终 code + scale 表示上计算 delta。</p>
+<h2>Diff the bytes you actually serve</h2>
+<p>Trainer 的 BF16 shard 不一定等于 serving runtime 的 tensor。vLLM 可能融合参数、重新切分 TP rank；量化还会改变 code 和 scale。既然 teacher 冻结，我们可以直接用原生 vLLM loader 在离线阶段生成 <strong>rank-local packed representation</strong>，然后计算 XOR。在线不需要再次 reshard。</p>
 <figure>
 <div class="fig">
 <div class="fig-top"><div><div class="fig-label">Offline preprocessing & online serving</div><p class="fig-title">预处理一次，多个 replica 独立热切换</p></div></div>
@@ -284,44 +272,18 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 <div class="node-grid two"><div class="node tint">Replica 0: A → B<small>rank 0 / rank 1 执行本地 XOR</small></div><div class="node tint">Replica 1: C → A<small>按自身 active version 独立切换</small></div></div>
 </div>
 </div>
-<figcaption><strong>数据布局。</strong> 图中 TP=2 只为说明 rank-local 寻址；每个 shared replica 包含这两个 rank。离线文件可由多个 replica 复用，不需要在线通用 reshard。当前数据面由单机文件/主存提供，跨机 RDMA 是后续工作。</figcaption>
+<figcaption><strong>数据布局。</strong> 图示 TP=2，两个 replica 独立记录 active version，共享离线 rank-local 文件；首版单机 H2D，RDMA 是后续工作。</figcaption>
 </figure>
-<p>首版限制在 BF16、单机、native dense Qwen2、eager vLLM，TP=1/2 验收目标。入口会校验 checkpoint identity 与 tokenizer、config、版本、tensor 名称、shape、dtype、存储 layout，并拒绝不支持的重叠 live storage 或不兼容模型。FP8/FP4、PP/EP、LoRA、多机和 CUDA Graph 等场景尚未验证或不在首版范围。</p>
-</section>
-<section id="data" class="rule">
-<h2>Compressed bytes are not always transferred bytes</h2>
-<p>同源 teacher 未必拥有很稀疏的“变更元素”。即便所有 BF16 word 都变化，指数或高位仍可能相似，而 bitwise XOR 可能产生更容易压缩的模式。因此我们把 mask 的表示与传输 codec 分离。</p>
-<div class="table-wrap"><table><thead><tr><th>数据路径</th><th>实际 H2D</th><th>代价 / 用途</th></tr></thead><tbody>
-<tr><td>Full copy</td><td>目标完整 weights</td><td>同布局基线；可靠 fallback</td></tr>
-<tr><td>Sparse XOR</td><td>Index + nonzero XOR words</td><td>CPU 解码后 scatter XOR；适合低 word density</td></tr>
-<tr><td>Compressed XOR · CPU</td><td>展开后的 dense/sparse payload</td><td>压缩可减少文件读取，但不必然减少 H2D</td></tr>
-<tr><td>Compressed XOR · GPU</td><td>Compressed native frames</td><td>可选 nvCOMP（LZ4/Zstd/ANS）；GPU 解码与原地 XOR，收益待测</td></tr>
-</tbody></table></div>
-<p>对于 BF16，若 <span class="math">ρ</span> 是非零 XOR word 占比，未压缩的 int32 index + 2-byte word 需要 <span class="math">6ρN</span> bytes，完整权重为 <span class="math">2N</span> bytes：</p>
-<div class="formula" aria-label="Sparse bytes over full bytes equals 3 rho"><span class="frac"><span><i>B</i><sub>sparse</sub></span><span><i>B</i><sub>full</sub></span></span> = <span class="frac"><span>6<i>ρN</i></span><span>2<i>N</i></span></span> = 3<i>ρ</i></div>
-<p>单个 sparse patch 的临界占比约为 1/3；A → B 需要两份 patch，若两者密度相同且均不命中缓存，仅算 payload 的临界占比是 1/6。这仍忽略了解码、索引 scatter、GPU memory traffic 和请求暂停的成本。</p>
-<p>实际实现的 planner 用 <code>wire_nbytes</code> 而非仅压缩文件的 <code>nbytes</code>，在两份 delta 的传入设备字节数不优于 full 时回退 dense。未来可从简单字节阈值进化到基于实测延迟的 cost model；压缩比越高不一定延迟越低。</p>
-<figure><div class="fig"><div class="fig-top"><div><div class="fig-label">Transport pipeline</div><p class="fig-title">在何处解码，决定经过 PCIe 的内容</p></div></div>
-<div class="arch">
-<div class="node">FileDeltaStore<small>Compressed or sparse rank-local patch</small></div>
-<div class="arch-arrow">↓</div><div class="node-grid two"><div class="node">CPU decode<small>展开为 words / sparse indices</small></div><div class="node patch">Native frame<small>保持 compressed</small></div></div>
-<div class="arch-arrow">↓</div><div class="node-grid two"><div class="node">H2D · expanded payload<small>索引与 XOR word</small></div><div class="node patch">H2D · compressed bytes<small>目标 CUDA stream 解压</small></div></div>
-<div class="arch-arrow">↓</div><div class="node tint">TorchRuntime · in-place bitwise XOR<small>同步完成后验证 / 提交目标版本</small></div></div></div><figcaption><strong>两条可选数据路径。</strong> nvCOMP adapter 已有代码，实际 CUDA 主机上的兼容性、吞吐和端到端收益尚未确认；不把磁盘压缩率当作传输性能。</figcaption></figure>
+
+<p>同源不保证 delta 很稀疏。Sparse XOR 用索引和差异 word 表示；bit-level XOR 也可以通过无损压缩利用相似的高位。真正决定 H2D 的是<strong>何处解码</strong>：若在 CPU 展开，要传展开后的内容；若在 GPU 上用 nvCOMP，就可以传 compressed native frame。</p>
+<p>对于 BF16，设 <span class="math">ρ</span> 为非零 XOR word 占比。未压缩的 int32 index + 2-byte word 的单份 sparse patch 与 full 的比值为：</p>
+<div class="formula" aria-label="Sparse bytes over full bytes equals 3 rho"><span class="frac"><span><i>B</i><sub>sparse</sub></span><span><i>B</i><sub>full</sub></span> = <span class="frac"><span>6<i>ρN</i></span><span>2<i>N</i></span> = 3<i>ρ</i></div>
+<p>一次 A → B 要读两份 delta。因此两份相同密度的 sparse mask 在 ρ ≥ 1/6 时，未压缩 payload 已不占优。实现使用实际 <code>wire_nbytes</code> 来选择 delta 或 dense fallback；最终收益要测 decode、apply 和完整 switch latency。</p>
 </section>
 <section id="integration" class="rule">
-<h2>From RFC to the VERL training path</h2>
-<p>实现不仅是一套 example demo。现有 MOPD 打分路径通过 <code>MultiTeacherModelManager</code> 管理 teacher pool；我们增加 optional on-demand 模式，允许多个 teacher key 映射到共享 replica。数据路由和 student 的训练目标保持不变。</p>
-<figure><div class="fig">
-<div class="fig-top"><div><div class="fig-label">Implementation</div><p class="fig-title">从训练入口到 live GPU tensor</p></div></div>
-<div class="arch">
-<div class="node">main_ppo / trainer<small>student rollout · distillation config</small></div><div class="arch-arrow">↓</div>
-<div class="node">MultiTeacherModelManager<small>Teacher scorer · key → SharedTeacherClient</small></div><div class="arch-arrow">↓</div>
-<div class="node">SharedTeacherServer.generate<small>按 teacher key 切换，管理 admission 与 in-flight requests</small></div><div class="arch-arrow">↓</div>
-<div class="node-grid two"><div class="node">TP rank 0 · TeacherWeightWorker<small>WeightSwitcher → TorchRuntime</small></div><div class="node">TP rank 1 · TeacherWeightWorker<small>WeightSwitcher → TorchRuntime</small></div></div>
-<div class="arch-arrow">↓</div><div class="node tint">In-place packed serving weights<small>all-rank completion · prefix/KV invalidation · version commit</small></div>
-</div></div><figcaption><strong>实际调用链。</strong> 上层服务控制生命周期；每个 rank 自己管理 patch、布局与 live tensors。同一 teacher 可以并发打分，发生切换时等待在途请求清空。</figcaption></figure>
-<h3>数据面：在原来的 tensor 上恢复</h3>
-<p><code>FileDeltaStore</code> 提供按版本寻址的 immutable patches。<code>WeightSwitcher</code> 负责准备、恢复、提交或作废一个版本。下面是实际 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/experimental/teacher_weights/switcher.py">switcher.py</a> 中恢复数据的核心分支（摘录）：</p>
+<h2>Putting it into VERL</h2>
+<p>首版已接入实际训练调用链：<code>MultiTeacherModelManager</code> → <code>SharedTeacherServer</code> → 每个 TP rank 的 <code>TeacherWeightWorker</code>。原有 teacher 路由与训练 loss 不变，默认模式仍为 resident。</p>
+<p>数据面仅需要三个抽象：<code>FileDeltaStore</code> 提供版本化的 patch，<code>WeightSwitcher</code> 管理恢复与提交，<code>TorchRuntime</code> 在现有 tensor 的等宽整数 view 上执行 XOR。恢复的核心代码如下（实际实现摘录）：</p>
 <div class="codebox"><div class="codehead"><a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/experimental/teacher_weights/switcher.py">teacher_weights/switcher.py · restore()</a><span>Python</span></div><pre><code>for name in self.store.specs:
     if plan.mode == "delta":
         assert plan.source is not None
@@ -332,70 +294,28 @@ footer .shell{display:flex;justify-content:space-between;gap:16px;align-items:ce
 self.runtime.synchronize()
 self._verify(plan.target)
 self._restored = True</code></pre></div>
-<p><code>TorchRuntime</code> 将 tensor 的原有存储重新解释为等宽整数 word：对 BF16 是 int16 view，而不是将浮点数转换成整数值。Dense XOR 用 <code>bitwise_xor_</code>，sparse 使用 index-select XOR 与 index-copy 更新同一块 live storage。</p>
-<h3>控制面：切换成功才能对外公布新版本</h3>
-<p>一次权重热切换与普通 checkpoint load 最大区别在于服务仍在运行。任何 rank 读到部分 A、部分 B 都会给出错误的 teacher signal；旧 KV cache 也是由旧权重产生的。因此恢复、缓存失效和版本 commit 必须严格排序。</p>
-<figure><div class="fig"><div class="fig-top"><div><div class="fig-label">Switch lifecycle</div><p class="fig-title">A → B 是跨 rank 的一次版本事务</p></div></div>
+
+<p>控制面必须保证多 rank 一致性。恢复过程中权重不能用于推理；旧 KV cache 也不能在新 teacher 下复用。只有全部 rank 恢复并清理缓存之后才发布目标版本。</p>
+<figure><div class="fig"><div class="fig-top"><div><div class="fig-label">Switch lifecycle</div><p class="fig-title">A → B 是跨 rank 的一次版本切换</p></div></div>
 <div class="trace"><div class="step"><b>01</b>Drain & fence<small>锁住 admission，等待 A 在途请求结束</small></div><div class="step"><b>02</b>Restore all ranks<small>各 rank 准备并恢复；同步，必要时核对 bits</small></div><div class="step"><b>03</b>Reset cache<small>所有 rank 恢复后清理旧 prefix/KV</small></div><div class="step final"><b>04</b>Commit B<small>发布 target version，恢复新请求</small></div></div>
-<div class="failure"><strong>Failure path:</strong> 明确收齐 rank 局部失败响应 → 全 rank 作废 → 兼容的独立 full snapshot 恢复；若 collective 通信结果不确定或 full 恢复失败，保持 fenced，不继续评分。</div></div><figcaption><strong>切换事务。</strong> 版本标记与实际 tensor 状态分离；commit 前任何中间态都不能服务。实际实现见 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/workers/rollout/vllm/teacher_server.py">SharedTeacherServer</a> 及 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/experimental/teacher_weights/vllm.py">TeacherWeightWorker</a>。</figcaption></figure>
-<p>下面是实际服务端的成功路径摘录。调用者外层已经 drain 并 fence；错误分支保持独立的 full recovery 或 fail-closed：</p>
-<div class="codebox"><div class="codehead"><a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/workers/rollout/vllm/teacher_server.py">vllm/teacher_server.py · _switch_teacher()</a><span>Python · success branch</span></div><pre><code>errors = await self.collective_rpc("restore_teacher_weights", args=(key, mode))
-if any(errors):
-    failure = f"Teacher rank restore failed: {errors}"
-elif not await self.engine.reset_prefix_cache(reset_connector=True):
-    failure = "vLLM could not invalidate the previous teacher's prefix cache"
-else:
-    await self.collective_rpc("commit_teacher_weights")
-    break</code></pre></div>
-<p>全部 rank commit 后，服务才执行 <code>resume_generation()</code> 并更新 replica 的 active teacher。源代码同时处理已知失败与通信不确定性。</p>
-<h3>训练配置</h3>
-<p>默认 resident 路径不变。为公平比较共享实例上的 full 与 delta，两个 backend 共用相同调度和生命周期，只替换权重数据面。</p>
-<div class="codebox"><div class="codehead"><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/verl/trainer/config/distillation/distillation.yaml">distillation.yaml</a><span>YAML</span></div><pre><code>distillation:
-  enabled: true
-  teacher_serving: on_demand
-  teacher_weight_swap:
-    backend: static_delta    # full | static_delta
-    anchor: /path/to/shared_base
-    cache_dir: /path/to/teacher_cache
-    codec: auto             # auto | nvcomp-lz4 | nvcomp-zstd | nvcomp-ans
-    verify_on_switch: true</code></pre></div>
-<p>离线 <a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/examples/mopd_static_delta_sync/export_vllm.py">export_vllm.py</a> 生成对应 engine 的 rank-local cache；<code>verify_on_switch</code> 为 correctness 模式的额外 live readback 校验，性能实验中两边同时关闭，不允许验证开销不对称。训练 recipe 与调用方式见<a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/examples/on_policy_distillation_trainer/README.md#shared-qwen2-teachers-with-static-delta-weights">训练接入文档</a>。</p>
+<div class="failure"><strong>Failure path:</strong> 收齐明确的 rank 失败响应：作废当前版本，从 full snapshot 恢复。通信结果不确定或恢复失败：保持 fenced。</div></div><figcaption><strong>切换事务。</strong> 任何中间态都不对外服务。实际实现见 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/workers/rollout/vllm/teacher_server.py">SharedTeacherServer</a> 及 <a href="https://github.com/nikuquwona/verl/blob/1774c570/verl/experimental/teacher_weights/vllm.py">TeacherWeightWorker</a>。</figcaption></figure>
+
+<p>训练时通过 <code>teacher_serving: on_demand</code> 和 <code>teacher_weight_swap.backend: static_delta</code> 启用；<code>full</code> 是同调度路径上的 baseline。首版只处理同架构、同 tokenizer、布局兼容的 dense BF16 Qwen2、eager vLLM。量化、跨机、异构 teacher 后续再扩展。<a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/docs/rfc/mopd_static_delta_sync.md">完整配置与协议</a>。</p>
 </section>
 <section id="evidence" class="rule">
 <h2>What we know so far</h2>
-<p>当前阶段的重点是正确性：在替换 transport 之前，先验证任何切换序列都能返回目标模型的正确状态。</p>
 <div class="milestones"><div class="metric"><span class="big">54</span><span class="caption">CPU 回归测试通过<br>覆盖配置、路由、版本、失败恢复等</span></div><div class="metric"><span class="big">1,200</span><span class="caption">NumPy reference 合成切换<br>逐 bit 一致</span></div><div class="metric"><span class="big">0</span><span class="caption">微型随机 GPT-2 的选定 token logprob 最大绝对差</span></div></div>
-<p>另有两张 GPU 各自的 BF16 raw-word XOR smoke test：65,536 种 16-bit pattern，A → B → A bitwise 一致且 storage pointer 未改变。它只是算子级别的证据，不代表跨 rank vLLM 服务或真实模型通过。</p>
-<div class="table-wrap"><table class="status-table"><thead><tr><th>验证</th><th>证据状态</th><th>边界</th></tr></thead><tbody>
-<tr><td>Reference & CPU 回归</td><td><span class="status">通过</span></td><td>CPU tensor、mock Ray/vLLM；真实训练未执行</td></tr>
-<tr><td>Raw BF16 CUDA XOR</td><td><span class="status">Smoke 通过</span></td><td>仅独立设备 raw words，不是 TP 模型</td></tr>
-<tr><td>同源 checkpoint 压缩率</td><td><span class="status pending">待验证</span></td><td>至少 anchor + 两份真实完整 teacher，测两份 patch 的实际 wire bytes</td></tr>
-<tr><td>TP1 / TP2 vLLM parity</td><td><span class="status pending">待验证</span></td><td>与 resident / full load 比较 live bits 和固定 token logprobs；另验证 prefix cache 清理</td></tr>
-<tr><td>公平性能对照</td><td><span class="status pending">待验证</span></td><td>同模型、介质、GPU 数、路由和验证设置；p50/p95 及 phase breakdown</td></tr>
-<tr><td>MOPD 单步训练</td><td><span class="status pending">待验证</span></td><td>固定 teacher routing，teacher scoring 吞吐 / student step time</td></tr>
-</tbody></table></div>
-<div class="callout"><strong>不提前宣称性能提升</strong>还没有真实 teacher 的压缩率、完整 serving swap latency 或端到端蒸馏吞吐数据。假设是冻结同源模型具有可利用的差异结构，但这需要真实 checkpoint 证实。</div>
-<p>实验会以四个对照区分 disk/cache bytes、H2D submitted bytes、decode 与 apply、完整 switch p50/p95：full、compressed full、sparse XOR、compressed XOR。只有在实测目标 workload 上发现更低的切换成本，才值得进一步做 nvCOMP 优化、流水线或热门 pair cache。</p>
-<p><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/examples/mopd_static_delta_sync/README.md#reproduce-the-experiments">复现说明与实验入口</a>。</p>
+
+<p>这些是 CPU/reference 测试；Ray/vLLM 服务使用替身。GPU raw BF16 XOR smoke 已通过，但真实多 teacher checkpoint、TP1/TP2 vLLM parity 和完整训练性能尚未验证。</p>
+<p>接下来只回答三个问题：</p>
+<ol><li><strong>Can we compress?</strong> 用真实同源 teacher 测两份 patch 的实际 wire bytes，和 full 对照。</li><li><strong>Is it exact?</strong> 用 TP1/TP2 验证反复切换的 live bits、logprobs 与 KV invalidation。</li><li><strong>Is it faster?</strong> 固定模型、路由、GPU 数、缓存介质和 verify 设置，比较 full vs delta 的 switch p50/p95、评分吞吐和 student step time。</li></ol>
+<p>在真实数据出来之前，不宣称压缩比或性能提升。若不能优于 full，不继续堆复杂优化。</p>
+<p><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/examples/mopd_static_delta_sync/README.md#reproduce-the-experiments">实验方案与复现入口</a></p>
 </section>
 <section id="related" class="rule">
-<h2>How this relates to existing work</h2>
-<p>预计算 delta、压缩相似权重与多 teacher 共享都已有相关工作。这里的贡献定位是将它们组合成 VERL MOPD 的独立、bit-exact、任意 teacher 热切换数据面，而不是声称发明 XOR。</p>
-<div class="table-wrap"><table><thead><tr><th>Work</th><th>核心思路</th><th>与我们的区别</th></tr></thead><tbody>
-<tr><td><a href="https://www.minimax.io/blog/forge-v2">Forge V2.0</a></td><td>同源 expert 静态 delta，分布式内存 + RDMA</td><td>最直接的参考；未披露具体 codec 或 anchor 策略</td></tr>
-<tr><td><a href="https://huggingface.co/blog/delta-weight-sync">HF TRL</a> · <a href="https://github.com/huggingface/trl/pull/5417">#5417</a> / <a href="https://github.com/huggingface/trl/pull/5937">#5937</a></td><td>动态 RL sparse sync；snapshot / AdamW 逆推探索</td><td>冻结 teacher 无需在 optimizer step 在线算差；两个 PR 未合并</td></tr>
-<tr><td><a href="https://github.com/verl-project/verl/pull/6974">VERL #6974</a></td><td>已合并的 delta_sharded，动态 BF16 shard diff 与 sparse values</td><td>动态 trainer→rollout，而非任意静态 teacher 间的可逆恢复</td></tr>
-<tr><td><a href="https://github.com/verl-project/verl/pull/8610">VERL #8610</a></td><td>On-demand teacher fleet，rank-local mmap / full copy</td><td>共享执行与调度；之后可讨论如何复用，当前实现保持独立</td></tr>
-<tr><td><a href="https://arxiv.org/html/2505.06252v3">ZipLLM / BitX</a></td><td>同源权重 XOR + 无损压缩</td><td>压缩表示已有先例，我们处理 serving layout、在线组合与事务</td></tr>
-<tr><td><a href="https://arxiv.org/html/2610.14184v2">ULPack</a> · <a href="https://proceedings.nips.cc/paper_files/paper/2024/hash/7b75a7339dfb256ee4b4bec028a6890b-Abstract-Conference.html">FM-Delta</a></td><td>整数域 residual / 熵编码</td><td>ULPack 解码依赖 reference exponent；仅持有 A 时不能直接独立解码 R-relative patch，需额外上下文</td></tr>
-</tbody></table></div>
-<p>Forge 报告的模型、压缩比及切换延迟属于其特定系统，不是我们的实验结果。ULPack 的相邻 RL checkpoint 也不应直接外推到跨领域 teacher。</p>
-</section>
-<section id="next" class="rule">
-<h2>Conclusion and next steps</h2>
-<p>如果 teacher 是固定且兼容的，权重热切换就可以变成重复消费的、可逆的 patch 数据面。一个 anchor 对应 K 份差异，而非所有 teacher pair；在线在已驻留的 tensor 上恢复目标，避开 trainer-side 在线 diff 与不必要的 full copy。</p>
-<p>我们已经在 fork 中打通独立数据面与实际 training scoring 路径。接下来按<strong>真实 checkpoint → 独立 microbenchmark → engine correctness → 小规模 MOPD run</strong> 的顺序验证。只有证据支持，才进一步探索分布式缓存、RDMA、GPU 解压流水线、量化后的 code+scale delta 与调度联动。</p>
-<div class="next"><p><strong>Read the implementation</strong></p><p><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/docs/rfc/mopd_static_delta_sync.md">RFC v0.4 &amp; design decisions</a><br><a href="https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync/verl/experimental/teacher_weights">Teacher weights data plane</a><br><a href="https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync/tests/experimental/teacher_loop">Tests</a> · <a href="https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync/examples/mopd_static_delta_sync">Experiment kit</a></p></div>
+<h2>Related work</h2>
+<p>静态热切换的直接参考是 <a href="https://www.minimax.io/blog/forge-v2">Forge V2.0</a>。<a href="https://huggingface.co/blog/delta-weight-sync">HF TRL</a> 与已合并的 <a href="https://github.com/verl-project/verl/pull/6974">VERL #6974</a> 展示了动态 RL delta sync；<a href="https://github.com/verl-project/verl/pull/8610">VERL #8610</a> 则涉及共享 teacher fleet。无损 XOR 压缩见 <a href="https://arxiv.org/html/2505.06252v3">ZipLLM/BitX</a>，reference-conditioned entropy coding 见 <a href="https://arxiv.org/html/2610.14184v2">ULPack</a>。我们的关注点是它们在 MOPD 中的 serving layout、O(K) 可逆恢复与版本语义，而非发明 XOR。</p>
+<div class="next"><p><strong>Read more</strong></p><p><a href="https://github.com/nikuquwona/verl/blob/mopd-static-delta-sync/docs/rfc/mopd_static_delta_sync.md">Full RFC & design decisions</a> · <a href="https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync/verl/experimental/teacher_weights">Implementation</a> · <a href="https://github.com/nikuquwona/verl/tree/mopd-static-delta-sync/tests/experimental/teacher_loop">Tests</a></p></div>
 </section>
 </article>
 </div>
