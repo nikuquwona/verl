@@ -165,4 +165,28 @@ For the other TP2 baselines use the same launcher, inputs and four-mode matrix a
 
 ### Validation record
 
-The standalone suite ran with Torch 2.7.1+cpu. Twenty tests passed and the real CUDA/nvCOMP round trip skipped. The older synthetic scaling benchmark also reverified 1,200 switches. Temporary BF16/code/scale safetensors exercised the file loaders, size and switch commands, including two CPU torchrun processes and ten measured iterations per rank for full and sparse copy. A locally initialized one-layer tied GPT-2 (hidden size 8) produced identical selected CPU logprobs after A→B and a separate full B load. Real teacher compressibility, CUDA timings, native codec execution and production serving logprobs await experiment resources.
+The standalone suite ran with Torch 2.7.1+cpu. Twenty tests passed and the real CUDA/nvCOMP round trip skipped. The older synthetic scaling benchmark also reverified 1,200 switches. Temporary BF16/code/scale safetensors exercised the file loaders, size and switch commands, including two CPU torchrun processes and ten measured iterations per rank for full and sparse copy. A locally initialized one-layer tied GPT-2 (hidden size 8) produced identical selected CPU logprobs after A→B and a separate full B load. Real teacher compressibility, native codec execution and production serving logprobs await experiment resources.
+
+### Synthetic CUDA transfer and cached decode
+
+Run these from the experiment directory. The transfer probe only needs CUDA Torch. The cached-decode probe builds a two-layer eager BF16 Qwen2 with random tied weights and a 128-token vocabulary. Both run offline.
+
+```bash
+for n in 1 2; do
+  NCCL_DEBUG=WARN OMP_NUM_THREADS=1 torchrun --standalone --nproc-per-node="$n" bench_synthetic_shard.py
+done
+OMP_NUM_THREADS=1 USE_TF=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python verify_synthetic_kv.py
+```
+
+The first probe splits a 4096 × 8192 BF16 projection by output row. Each synthetic teacher changes one word every 167 or 179 words. Full copy and two successive sparse XORs read resident pageable host buffers and alternate A/B in the same order. The sparse path uploads int64 indices and int16 masks. After six warmups, each of the 20 measured switches includes host submission, H2D, apply and device synchronization. The barrier, state verification and scoring are outside that interval. The table gives the p50 and p95 of the slowest rank per switch, in milliseconds, from one H20 run with Torch 2.4.1 and CUDA 12.4.
+
+| Ranks | Method | H2D bytes across ranks | p50 ms | p95 ms |
+|---:|---|---:|---:|---:|
+| 1 | Full | 67,108,864 | 6.5612 | 6.7689 |
+| 1 | Two sparse XORs | 3,883,800 | 0.4034 | 0.4368 |
+| 2 | Full | 67,108,864 | 3.0154 | 3.4153 |
+| 2 | Two sparse XORs | 3,883,820 | 0.2392 | 0.3083 |
+
+On both topologies, switching A→B→A preserved the live address, exact weight bits and selected logprobs compared with independent full copies. Each rank generates a seeded shard of the specified shape, so the one- and two-rank runs use different synthetic values. The selected sparsity accounts for the transfer reduction. This probe measures Torch tensor operations; VERL admission, vLLM cache reset, checkpoint I/O, codecs and training overhead require separate end-to-end measurements.
+
+The second probe forces the same next token after a fixed prefix. On Transformers 4.47.1, each teacher's cached and uncached next-token logprob vectors matched in this fixture. After changing the live weights to B, reusing A's KV produced a maximum absolute logprob difference of 0.313560 from an independently loaded B with a fresh prefix. Rebuilding the prefix with B reduced it to 0. The same-teacher measurements control for ordinary cached/uncached numerical differences. This exercises Transformers' explicit KV object; the vLLM server's cache-invalidation RPC still needs an engine-level run.
